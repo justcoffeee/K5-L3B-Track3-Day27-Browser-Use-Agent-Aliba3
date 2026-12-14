@@ -1,6 +1,7 @@
 """Mô-đun [6] — Vòng suy luận 1 bước gọi LLM thật có đo lường (`harness/agent/agent_loop.py`).
 
-Hai việc hiển nhiên được quyết bằng luật ($0): đóng hộp thoại đang che, và bàn giao khi thấy ô mã xác thực một lần.
+Ba việc hiển nhiên được quyết bằng luật ($0): đóng hộp thoại đang che, bàn giao khi thấy ô mã xác thực một lần,
+và điền ô biểu mẫu đã có dữ kiện xác thực trong bộ nhớ.
 Còn lại gọi model 1 lần, gọi thêm 1 lần nếu trả về không phải hành động hợp lệ.
 Mọi hành động vẫn đi qua `security_gate` và `execute_action`.
 """
@@ -8,8 +9,15 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
+from harness.runtime.memory_schema import normalize_dom_text
 from harness.runtime.types import Snapshot, StepContext
 
+# (khóa trong form_values, khóa dữ kiện, vai trò, nhãn nhận ra ô, loại thao tác)
+_KNOWN_FIELDS = (
+    ("artifact_stamp", "selected_stamp", "combobox", "mã tem", "select_ref"),
+    ("receiver", "wallet_receiver", "textbox", "tài khoản nhận", "fill_ref"),
+    ("amount", "deposit_amount", "textbox", "số tiền cọc", "fill_ref"),
+)
 _VALID_TYPES = frozenset({
     "click_ref", "fill_ref", "select_ref", "check_ref", "navigate",
     "visual_triage_shelf", "set_lock_wheels", "request_handoff", "handoff", "wait", "done",
@@ -36,6 +44,42 @@ def _obvious_action(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | No
                 "region": r.get("region", ""),
                 "reason": "đóng hộp thoại đang che",
             }
+    return _fill_from_memory(snapshot, ctx)
+
+
+def _fill_from_memory(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | None:
+    """Ô chưa điền mà dữ kiện đã xác thực thì điền luôn; không chắc chắn thì để model quyết."""
+    memory = ctx.get("memory") or {}
+    facts = memory.get("verified_facts") or {}
+    filled = ctx.get("form_values") or {}
+    failed = {
+        e.get("name") for e in memory.get("tried_actions_log") or []
+        if isinstance(e, Mapping) and e.get("ok") is not True
+    }
+    for field, key, role, label, kind in _KNOWN_FIELDS:
+        fact = facts.get(key)
+        if field in filled or not isinstance(fact, Mapping):
+            continue
+        value = str(fact.get("value") or "")
+        matches = [
+            r for r in snapshot.get("refs") or []
+            if r.get("role") == role and label in normalize_dom_text(r.get("name") or "")
+        ]
+        if not value or fact.get("status") not in ("verified", "verified_active") or len(matches) != 1:
+            continue
+        item = matches[0]
+        options = item.get("options")
+        if item.get("name") in failed or (options and value not in options):
+            continue
+        return {
+            "type": kind,
+            "ref": item.get("ref", ""),
+            "name": item.get("name", ""),
+            "role": role,
+            "region": item.get("region", ""),
+            "value": value,
+            "reason": "điền từ dữ kiện đã xác thực",
+        }
     return None
 
 
