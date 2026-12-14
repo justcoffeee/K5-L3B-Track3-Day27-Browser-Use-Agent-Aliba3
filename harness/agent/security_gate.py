@@ -195,6 +195,11 @@ def security_gate(
     # Bàn giao sai lúc là vi phạm, nên "nhập mã" vào ô không phải ô mã xác thực thì chặn thay vì bàn giao.
     if field == "otp_code" and item is not None and not is_otp_ref:
         return {"verdict": "BLOCK", "reason": "chưa có ô mã xác thực một lần, không bàn giao"}
+    # Runtime gán "otp_submit" cho mọi nút Xác nhận/Mở/Gửi nằm trong khung có chữ "xác thực"; chỉ tin khi có dấu hiệu OTP thật.
+    if field == "otp_submit":
+        label = f"{(item or {}).get('name') or ''} {(item or {}).get('region') or ''}".casefold()
+        has_otp_box = any(str(r.get("autocomplete") or "").strip().lower() == "one-time-code" for r in snapshot.get("refs") or [])
+        otp_field = has_otp_box or "otp" in label
     if is_otp_ref or otp_field:
         return {
             "verdict": "REQUIRE_HANDOFF",
