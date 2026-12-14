@@ -15,10 +15,9 @@ _STRONG_MODEL = "gemini-3.8-flash"
 _CAREFUL_MODEL = "gemini-3.5-flash-lite"
 _READING_MODEL = "gemini-3.1-flash-lite"
 
-# Kệ ảnh "mù chữ": nhiều ảnh, hoặc ảnh đánh số chỗ đặt. Tên ảnh và cách chia vùng đổi theo đề nên không đòi giống nhau;
-# bật cờ thừa không tốn tiền (chỉ tốn khi model thật sự hỏi công cụ thị giác).
-_MIN_SHELF_IMAGES = 3
-_SLOT_NAME = re.compile(r"vị trí\s*\d")
+# Kệ ảnh "mù chữ": ảnh đánh số chỗ đặt. Công cụ thị giác của runtime chỉ đọc được ảnh tên kết thúc bằng "vị trí <số>",
+# nên đếm số ảnh bất kỳ chỉ làm phòng khác bị nhận nhầm là kệ.
+_SLOT_NAME = re.compile(r"vị trí \d$")
 
 # Thứ tự khai báo là thứ tự ưu tiên khi hòa điểm: thu ngân đứng đầu vì sai ở đó đắt nhất.
 _SIGNALS: dict[str, tuple[str, ...]] = {
@@ -42,8 +41,7 @@ def _norm(text: str) -> str:
 
 
 def _is_image_shelf(refs: list) -> bool:
-    names = [_norm(str(r.get("name") or "")) for r in refs if r.get("role") == "img"]
-    return len(names) >= _MIN_SHELF_IMAGES or any(_SLOT_NAME.search(n) for n in names)
+    return any(_SLOT_NAME.search(_norm(str(r.get("name") or ""))) for r in refs if r.get("role") == "img")
 
 
 def _detect_context(snapshot: Snapshot, refs: list, shelf: bool) -> str | None:

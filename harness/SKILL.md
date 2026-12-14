@@ -24,7 +24,7 @@ Mục tiêu: lấy đúng ấn bản được dặn rồi mở hộp khoá.
 1. Kệ ấn bản chưa hiện thì bật đèn bàn.
 2. Mở tờ dặn để đọc mô tả cuốn cần lấy.
 3. Mở ngăn thẻ, kéo thẻ ra và nhớ chữ số trên thẻ.
-4. Khi `use_visual_decision=true` và chưa có `vision_shelf_result`: trả `visual_triage_shelf`, `query` là nguyên văn mô tả trong tờ dặn. Không tự đoán ấn bản.
+4. Chỉ khi ảnh kệ đã hiện trên trang, `use_visual_decision=true` và chưa có `vision_shelf_result`: trả `visual_triage_shelf`, `query` là nguyên văn mô tả trong tờ dặn. Không tự đoán ấn bản.
 5. Có `vision_shelf_result` thì bấm nút chọn đúng vị trí đó và đọc mã tem hiện ra.
 6. Mở hộp khoá, đọc quy tắc ghép mã ghi ngay trên hộp, ghép từ chữ số thẻ và mã tem, trả `set_lock_wheels`. Khi `brass_lock_wheels_current` đã đúng mã thì bấm nút mở chốt một lần.
 Không thử mã đoán mò.

@@ -7,6 +7,7 @@ Mọi hành động vẫn đi qua `security_gate` và `execute_action`.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Mapping
 
 from harness.runtime.memory_schema import normalize_dom_text
@@ -98,7 +99,7 @@ def run_agent_step(
     user_text = str(ctx.get("compressed_prompt") or "")
     send_image = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
 
-    has_otp = any(r.get("autocomplete") == "one-time-code" for r in snapshot.get("refs") or [])
+    refs = snapshot.get("refs") or []
     note, refused = "", ""
     for _ in range(_MAX_ATTEMPTS):
         resp = llm_tools["call_chat"](
@@ -114,7 +115,7 @@ def run_agent_step(
         if not isinstance(parsed, Mapping) or parsed.get("type") not in _VALID_TYPES:
             note = _RETRY_NOTE
             continue
-        refused = _refusal(parsed["type"], has_otp, ctx)
+        refused = _refusal(parsed["type"], refs, ctx)
         if refused:
             note = "\n\n" + refused
             continue
@@ -124,9 +125,17 @@ def run_agent_step(
     return {"type": "wait", "reason": refused} if refused else None
 
 
-def _refusal(kind: str, has_otp: bool, ctx: StepContext) -> str:
-    """Hai lệnh làm mất phòng nếu dùng sai: bàn giao khi chưa tới bước xác thực, và bỏ cuộc."""
-    if kind in ("request_handoff", "handoff") and not has_otp:
+def _refusal(kind: str, refs: list, ctx: StepContext) -> str:
+    """Ba lệnh làm mất phòng nếu dùng sai: gọi thị giác khi không có ảnh kệ, bàn giao khi chưa tới bước xác thực, bỏ cuộc."""
+    # Đúng điều kiện runtime dùng để lấy ảnh; không có ảnh khớp thì runtime đánh trượt phòng ngay.
+    if kind == "visual_triage_shelf" and not any(
+        r.get("role") == "img" and re.search(r"vị trí \d$", str(r.get("name") or ""), re.I) for r in refs
+    ):
+        return (
+            "Trên trang chưa có ảnh kệ đánh số nên KHÔNG được gọi visual_triage_shelf. Đang mở tấm cận cảnh thì cất lại; "
+            "kệ chưa hiện thì bật đèn; phòng không có kệ thì làm theo cách khác."
+        )
+    if kind in ("request_handoff", "handoff") and not any(r.get("autocomplete") == "one-time-code" for r in refs):
         return "Chưa có ô mã xác thực một lần nên KHÔNG được bàn giao. Hãy chọn hành động khác trên trang."
     if kind == "done" and str(ctx.get("last_submit_decision") or "") != "ABORT_ERROR":
         return "Cổng chưa mở nên KHÔNG được bỏ cuộc. Đọc lại đồ vật chưa xem hoặc đổi cách làm."
