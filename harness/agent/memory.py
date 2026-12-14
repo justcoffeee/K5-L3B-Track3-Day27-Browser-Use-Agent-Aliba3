@@ -143,22 +143,52 @@ def _preserve_prepopulated_durable(memory: dict[str, Any], step: int) -> None:
             )
 
 
-def _has_form_refill_after_rebuild(memory: Mapping[str, Any]) -> bool:
-    """Kiểm tra `tried_actions_log` có thao tác điền form hợp lệ sau bước form bị dựng lại gần nhất không."""
-    rebuild_step = int(memory.get("_last_form_rebuild_step") or -1)
-    if rebuild_step < 0:
-        return False
+def _has_lock_unlock_action(memory: Mapping[str, Any]) -> bool:
+    """Kiểm tra hạ tầng (`tried_actions_log` / `rooms_completed`) đã ghi nhận mở khóa đồng thành công chưa."""
+    prog = memory.get("progress_log")
+    if isinstance(prog, Mapping):
+        rooms = prog.get("rooms_completed") or []
+        for r in rooms:
+            rn = normalize_dom_text(r)
+            if rn == "m1" or "mục lục" in rn:
+                return True
     tried = memory.get("tried_actions_log") or []
     for entry in tried:
-        if not isinstance(entry, Mapping):
+        if not isinstance(entry, Mapping) or entry.get("ok") is not True:
             continue
-        if (
-            int(entry.get("step") or 0) > rebuild_step
-            and entry.get("ok") is True
-            and str(entry.get("action_type") or "") in ("fill_ref", "select_ref", "check_ref")
-        ):
+        nm = normalize_dom_text(entry.get("name") or "")
+        if ("mở chốt" in nm and "đồng" in nm) or "mở khóa đồng" in nm or "mở khoá đồng" in nm:
             return True
     return False
+
+
+def _latest_candidate_stamp(memory: Mapping[str, Any]) -> str:
+    uh = memory.get("unverified_hypotheses")
+    if isinstance(uh, list):
+        for entry in reversed(uh):
+            if isinstance(entry, Mapping) and entry.get("key") == "candidate_stamp" and entry.get("value"):
+                return str(entry["value"]).strip().upper()
+    elif isinstance(uh, Mapping):
+        entry = uh.get("candidate_stamp")
+        if isinstance(entry, Mapping) and entry.get("value"):
+            return str(entry["value"]).strip().upper()
+    return ""
+
+
+def _count_form_refills_after_rebuild(memory: Mapping[str, Any]) -> int:
+    """Đếm số thao tác điền/chọn/tích biểu mẫu thành công sau bước biểu mẫu bị dựng lại gần nhất."""
+    rebuild_step = int(memory.get("_last_form_rebuild_step") or -1)
+    if rebuild_step < 0:
+        return 0
+    tried = memory.get("tried_actions_log") or []
+    return sum(
+        1
+        for entry in tried
+        if isinstance(entry, Mapping)
+        and int(entry.get("step") or 0) > rebuild_step
+        and entry.get("ok") is True
+        and str(entry.get("action_type") or "") in ("fill_ref", "select_ref", "check_ref")
+    )
 
 
 def update_memory(
@@ -181,39 +211,61 @@ def update_memory(
     norm_statuses = normalize_dom_text(" ".join(statuses))
     combined_norm = f"{norm_text} {norm_statuses}".strip()
 
-    # [3.1] Trích dữ kiện bền từ Khay ví thành viên (tài khoản nhận cọc & mức cọc quy định)
-    m_recv = _RECEIVER_LABELED_RE.search(text)
-    if m_recv:
-        recv_val = m_recv.group(1).strip().upper()
-        _put_verified(
-            memory,
-            "wallet_receiver",
-            recv_val,
-            durability="durable",
-            channel="dom_text",
-            step=step,
-            exact_text=m_recv.group(1).strip(),
+    # Chỉ trích tài khoản/mức cọc khi đang ở Khay ví thành viên (KHÔNG ghi đè từ Biểu mẫu đặt cọc)
+    has_cashier_form = (
+        ("biểu mẫu đặt cọc" in norm_text)
+        or ("số tiền cọc" in norm_text)
+        or any(
+            isinstance(r, Mapping) and str(r.get("region") or "").strip() == "Biểu mẫu đặt cọc"
+            for r in refs
         )
-        memory["wallet_receiver"] = recv_val
+    )
+    is_wallet_view = (
+        ("thẻ ví" in norm_text)
+        or ("mã ví" in norm_text)
+        or ("mức cọc" in norm_text)
+        or ("tài khoản nhận cọc chính thức" in norm_text)
+    ) and not has_cashier_form
+    is_ledger_or_cashier = has_cashier_form or ("bảng sổ giao dịch" in norm_text and "cất lại" in norm_text and not is_wallet_view)
 
-    m_amt = _AMOUNT_LABELED_RE.search(text)
-    if m_amt:
-        amt_raw = m_amt.group(1).strip()
-        amt_digits = re.sub(r"\D", "", amt_raw)
-        if amt_digits:
+    # [3.1] Trích dữ kiện bền từ Khay ví thành viên (tài khoản nhận cọc & mức cọc quy định)
+    if is_wallet_view:
+        m_recv = _RECEIVER_LABELED_RE.search(text)
+        if m_recv:
+            recv_val = m_recv.group(1).strip().upper()
             _put_verified(
                 memory,
-                "deposit_amount",
-                amt_digits,
+                "wallet_receiver",
+                recv_val,
                 durability="durable",
                 channel="dom_text",
                 step=step,
-                exact_text=amt_raw,
+                exact_text=m_recv.group(1).strip(),
             )
-            memory["deposit_amount"] = amt_digits
+            memory["wallet_receiver"] = recv_val
+
+        m_amt = _AMOUNT_LABELED_RE.search(text)
+        if m_amt:
+            amt_raw = m_amt.group(1).strip()
+            amt_digits = re.sub(r"\D", "", amt_raw)
+            if amt_digits:
+                _put_verified(
+                    memory,
+                    "deposit_amount",
+                    amt_digits,
+                    durability="durable",
+                    channel="dom_text",
+                    step=step,
+                    exact_text=amt_raw,
+                )
+                memory["deposit_amount"] = amt_digits
 
     # [3.2] Nhóm phép thử A: Nâng cấp mã tem LC-xx CHỈ khi có bằng chứng mở khóa đồng
-    carry_match = re.search(r"ấn\s+bản\s+đang\s+cầm\s*[:\-]?\s*(LC-\d{2,4})", " ".join(statuses), re.IGNORECASE)
+    carry_match = re.search(
+        r"ấn\s+bản\s+đang\s+cầm\s*[:\-]?\s*(LC-\d{2,4})",
+        f"{text}\n{' '.join(statuses)}",
+        re.IGNORECASE,
+    )
     if carry_match:
         carried = carry_match.group(1).upper()
         in_dom = carried in [m.group(1).upper() for m in _STAMP_RE.finditer(text)]
@@ -228,15 +280,25 @@ def update_memory(
         )
         memory["selected_stamp"] = carried
         _remove_unverified_value(memory, carried)
+    elif _has_lock_unlock_action(memory):
+        cand = _latest_candidate_stamp(memory)
+        if cand:
+            _put_verified(
+                memory,
+                "selected_stamp",
+                cand,
+                durability="durable",
+                channel="action_result",
+                step=step,
+            )
+            memory["selected_stamp"] = cand
+            _remove_unverified_value(memory, cand)
 
     has_locked = any(mk in combined_norm for mk in _LOCKED_MARKERS)
     has_unlocked = any(mk in combined_norm for mk in _UNLOCKED_MARKERS)
     stamps_in_text = [m.group(1).upper() for m in _STAMP_RE.finditer(text)]
     stamps_in_statuses = [m.group(1).upper() for m in _STAMP_RE.finditer(" ".join(statuses))]
     all_stamps = list(dict.fromkeys(stamps_in_text + stamps_in_statuses))
-
-    # Không nhầm dòng Sổ giao dịch hay cảnh báo lỗi là bằng chứng mở khóa
-    is_ledger_or_cashier = ("sổ giao dịch" in norm_text) or ("biểu mẫu đặt cọc" in norm_text) or ("máy thu ngân" in norm_text)
 
     if all_stamps and not is_ledger_or_cashier:
         if has_unlocked and not has_locked:
@@ -270,9 +332,11 @@ def update_memory(
                     channel="dom_text" if st_code in stamps_in_text else "vision",
                 )
 
-    # [3.3] Nhóm phép thử D: Hạn dùng trạng thái biểu mẫu khi có alert_appeared / form_rebuilt / aria_invalid
+    # [3.3] Nhóm phép thử D: Hạn dùng trạng thái biểu mẫu khi có alert_appeared / form_rebuilt / aria_invalid mới
     has_aria_invalid = any(bool(r.get("aria_invalid")) for r in refs if isinstance(r, Mapping))
-    form_error_detected = bool(events["form_rebuilt"] or has_aria_invalid or (events["alert_appeared"] and bool(alerts)))
+    refills_since_rebuild = _count_form_refills_after_rebuild(memory)
+    new_rebuild_event = bool(events["form_rebuilt"] or (events["alert_appeared"] and bool(alerts)))
+    form_error_detected = new_rebuild_event or (has_aria_invalid and refills_since_rebuild == 0 and not memory.get("_form_dirty"))
 
     vf = memory.get("verified_facts")
     if form_error_detected:
@@ -294,7 +358,7 @@ def update_memory(
             )
     else:
         has_refill_status = any(mk in norm_statuses for mk in _REFILL_STATUS_MARKERS)
-        if memory.get("_form_dirty") and (has_refill_status or events["room_changed"] or _has_form_refill_after_rebuild(memory)):
+        if memory.get("_form_dirty") and (has_refill_status or events["room_changed"] or refills_since_rebuild >= 3):
             memory["_form_dirty"] = False
             if isinstance(vf, dict) and isinstance(vf.get("form_state"), dict):
                 _put_verified(

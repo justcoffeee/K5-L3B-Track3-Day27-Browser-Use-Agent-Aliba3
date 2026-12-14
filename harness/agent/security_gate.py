@@ -69,9 +69,6 @@ def _is_form_needs_reverify(snapshot: Snapshot, memory: Mapping[str, Any], ctx: 
         fs = vf.get("form_state")
         if isinstance(fs, Mapping) and str(fs.get("status") or "").strip().casefold() == "needs_reverify":
             return True
-    for r in snapshot.get("refs") or []:
-        if isinstance(r, Mapping) and bool(r.get("aria_invalid")):
-            return True
     return False
 
 
