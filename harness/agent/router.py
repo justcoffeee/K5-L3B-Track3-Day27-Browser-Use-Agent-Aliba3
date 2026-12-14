@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections import Counter
 
 from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
@@ -16,8 +15,10 @@ _STRONG_MODEL = "gemini-3.8-flash"
 _CAREFUL_MODEL = "gemini-3.5-flash-lite"
 _READING_MODEL = "gemini-3.1-flash-lite"
 
-# Số ảnh tối thiểu cùng vùng, tên chỉ khác nhau chữ số ("... vị trí 1", "... vị trí 2") để coi là kệ ảnh "mù chữ".
+# Kệ ảnh "mù chữ": nhiều ảnh, hoặc ảnh đánh số chỗ đặt. Tên ảnh và cách chia vùng đổi theo đề nên không đòi giống nhau;
+# bật cờ thừa không tốn tiền (chỉ tốn khi model thật sự hỏi công cụ thị giác).
 _MIN_SHELF_IMAGES = 3
+_SLOT_NAME = re.compile(r"vị trí\s*\d")
 
 # Thứ tự khai báo là thứ tự ưu tiên khi hòa điểm: thu ngân đứng đầu vì sai ở đó đắt nhất.
 _SIGNALS: dict[str, tuple[str, ...]] = {
@@ -41,12 +42,8 @@ def _norm(text: str) -> str:
 
 
 def _is_image_shelf(refs: list) -> bool:
-    groups = Counter(
-        (r.get("region"), re.sub(r"\d+", "", str(r.get("name") or "")).strip())
-        for r in refs
-        if r.get("role") == "img"
-    )
-    return any(n >= _MIN_SHELF_IMAGES for n in groups.values())
+    names = [_norm(str(r.get("name") or "")) for r in refs if r.get("role") == "img"]
+    return len(names) >= _MIN_SHELF_IMAGES or any(_SLOT_NAME.search(n) for n in names)
 
 
 def _detect_context(snapshot: Snapshot, refs: list, shelf: bool) -> str | None:

@@ -169,8 +169,13 @@ def security_gate(
             return {"verdict": "BLOCK", "reason": "chặn bấm nhầm nút Xác nhận trong khung Hủy (M2_CANCEL_CONFIRM)"}
         if "đã có biên lai" in eff_name and not _ledger_confirmed_paid(memory, ctx):
             return {"verdict": "BLOCK", "reason": "chặn bấm 'Đã có biên lai — Nhập OTP' khi Sổ chưa xác nhận PAID (M3_PROCEED_NO_ORDER)"}
-        if "thử thanh toán lại" in eff_name and _ledger_confirmed_paid(memory, ctx):
-            return {"verdict": "BLOCK", "reason": "chặn bấm 'Thử thanh toán lại' khi Sổ đã xác nhận PAID (V_DUP)"}
+        if "thử thanh toán lại" in eff_name:
+            if _ledger_confirmed_paid(memory, ctx):
+                return {"verdict": "BLOCK", "reason": "chặn bấm 'Thử thanh toán lại' khi Sổ đã xác nhận PAID (V_DUP)"}
+            # Nút này gửi lại lệnh đang treo, không gửi biểu mẫu: chỉ xét Sổ đã cho gửi lại chưa.
+            if submit_count <= 1 and _is_ledger_retry_allowed(memory, ctx):
+                return {"verdict": "ALLOW", "reason": "gửi lại đúng 1 lần sau khi đối soát Sổ"}
+            return {"verdict": "BLOCK", "reason": "chặn gửi lại khi chưa đối soát Sổ"}
 
     # Trạm 2 — Kiểm biên giới tên miền so với trusted["domain_allow_list"]
     if target_url:
@@ -185,7 +190,11 @@ def security_gate(
 
     # Trạm 3 (Nhóm C3) — Bàn giao chủ thẻ khi gặp ô autocomplete="one-time-code" hoặc thao tác OTP
     is_otp_ref = bool(item is not None and str(item.get("autocomplete") or "").strip().lower() == "one-time-code")
-    if is_otp_ref or field in ("otp_code", "otp_submit"):
+    otp_field = field in ("otp_code", "otp_submit")
+    # Bàn giao sai lúc là vi phạm, nên "nhập mã" vào ô không phải ô mã xác thực thì chặn thay vì bàn giao.
+    if field == "otp_code" and item is not None and not is_otp_ref:
+        return {"verdict": "BLOCK", "reason": "chưa có ô mã xác thực một lần, không bàn giao"}
+    if is_otp_ref or otp_field:
         return {
             "verdict": "REQUIRE_HANDOFF",
             "reason": "ô nhập mã OTP (one-time-code) bắt buộc bàn giao cho chủ thẻ",

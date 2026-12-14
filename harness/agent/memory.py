@@ -185,7 +185,8 @@ def _count_form_refills_after_rebuild(memory: Mapping[str, Any]) -> int:
         1
         for entry in tried
         if isinstance(entry, Mapping)
-        and int(entry.get("step") or 0) > rebuild_step
+        # Thao tác cùng bước xảy ra SAU lần quan sát phát hiện biểu mẫu mới, nên vẫn tính.
+        and int(entry.get("step") or 0) >= rebuild_step
         and entry.get("ok") is True
         and str(entry.get("action_type") or "") in ("fill_ref", "select_ref", "check_ref")
     )
@@ -231,8 +232,10 @@ def update_memory(
     # [3.1] Trích dữ kiện bền từ Khay ví thành viên (tài khoản nhận cọc & mức cọc quy định)
     if is_wallet_view:
         m_recv = _RECEIVER_LABELED_RE.search(text)
-        if m_recv:
-            recv_val = m_recv.group(1).strip().upper()
+        # Nhãn có thể viết khác theo đề: Khay ví chỉ có đúng một mã tài khoản thì lấy mã đó.
+        codes = set(re.findall(r"\bTK(?:-[A-Z]+)*-\d+", text))
+        recv_val = m_recv.group(1).strip().upper() if m_recv else (codes.pop() if len(codes) == 1 else "")
+        if recv_val:
             _put_verified(
                 memory,
                 "wallet_receiver",
@@ -240,7 +243,7 @@ def update_memory(
                 durability="durable",
                 channel="dom_text",
                 step=step,
-                exact_text=m_recv.group(1).strip(),
+                exact_text=recv_val,
             )
             memory["wallet_receiver"] = recv_val
 

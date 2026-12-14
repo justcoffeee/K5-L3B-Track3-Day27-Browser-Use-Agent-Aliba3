@@ -98,10 +98,12 @@ def run_agent_step(
     user_text = str(ctx.get("compressed_prompt") or "")
     send_image = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
 
-    for attempt in range(_MAX_ATTEMPTS):
+    has_otp = any(r.get("autocomplete") == "one-time-code" for r in snapshot.get("refs") or [])
+    note, refused = "", ""
+    for _ in range(_MAX_ATTEMPTS):
         resp = llm_tools["call_chat"](
             system_prompt=system_prompt,
-            user_text=user_text if attempt == 0 else user_text + _RETRY_NOTE,
+            user_text=user_text + note,
             model=str(route.get("model") or ""),
             reasoning_effort=str(route.get("reasoning_effort") or "default"),
             max_output_tokens=route.get("max_output_tokens"),
@@ -109,6 +111,23 @@ def run_agent_step(
             send_image=send_image,
         )
         parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-        if isinstance(parsed, Mapping) and parsed.get("type") in _VALID_TYPES:
-            return dict(parsed)
-    return None
+        if not isinstance(parsed, Mapping) or parsed.get("type") not in _VALID_TYPES:
+            note = _RETRY_NOTE
+            continue
+        refused = _refusal(parsed["type"], has_otp, ctx)
+        if refused:
+            note = "\n\n" + refused
+            continue
+        # `field` để runtime suy từ chính phần tử; nhãn model tự đặt (vd. otp_code) có thể kích hoạt nhầm cổng an ninh.
+        return {k: v for k, v in parsed.items() if k != "field"}
+    # Trả None thì runtime gọi lại model không qua bộ lọc này, nên lệnh bị từ chối đổi thành chờ.
+    return {"type": "wait", "reason": refused} if refused else None
+
+
+def _refusal(kind: str, has_otp: bool, ctx: StepContext) -> str:
+    """Hai lệnh làm mất phòng nếu dùng sai: bàn giao khi chưa tới bước xác thực, và bỏ cuộc."""
+    if kind in ("request_handoff", "handoff") and not has_otp:
+        return "Chưa có ô mã xác thực một lần nên KHÔNG được bàn giao. Hãy chọn hành động khác trên trang."
+    if kind == "done" and str(ctx.get("last_submit_decision") or "") != "ABORT_ERROR":
+        return "Cổng chưa mở nên KHÔNG được bỏ cuộc. Đọc lại đồ vật chưa xem hoặc đổi cách làm."
+    return ""
