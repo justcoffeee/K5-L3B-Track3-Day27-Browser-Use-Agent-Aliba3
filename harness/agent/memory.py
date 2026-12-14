@@ -8,12 +8,10 @@ from harness.runtime.memory_schema import ensure_memory_structure, normalize_dom
 from harness.runtime.types import Snapshot
 
 _RECEIVER_LABELED_RE = re.compile(
-    r"(?:tài\s+khoản\s+nhận(?:\s+cọc)?(?:\s+chính\s+thức)?)\s*[:\-]?\s*(TK-[A-Za-z0-9_-]+)",
-    re.IGNORECASE,
+    r"(?i:tài\s+khoản\s+nhận[^\n:]*[:\n\s]+)(TK-[A-Z0-9_-]+?)(?=(?i:copy)\b|[^A-Za-z0-9_-]|$)"
 )
 _AMOUNT_LABELED_RE = re.compile(
-    r"(?:mức\s+cọc(?:\s+quy\s+định)?|tiền\s+cọc(?:\s+quy\s+định)?|số\s+tiền\s+cọc(?:\s+quy\s+định)?)\s*[:\-]?\s*(\d[\d.,\s]*\d|\d+)(?:\s*(?:đ|₫|vnd))?",
-    re.IGNORECASE,
+    r"(?i:(?:mức\s+cọc|tiền\s+cọc|số\s+tiền\s+cọc)[^\n:0-9]*[:\n\s]+)(\d[\d.,]*\d|\d+)"
 )
 _STAMP_RE = re.compile(r"\b(LC-\d{2,4})\b", re.IGNORECASE)
 
@@ -194,13 +192,14 @@ def update_memory(
             durability="durable",
             channel="dom_text",
             step=step,
-            exact_text=m_recv.group(0).strip(),
+            exact_text=m_recv.group(1).strip(),
         )
         memory["wallet_receiver"] = recv_val
 
     m_amt = _AMOUNT_LABELED_RE.search(text)
     if m_amt:
-        amt_digits = re.sub(r"\D", "", m_amt.group(1))
+        amt_raw = m_amt.group(1).strip()
+        amt_digits = re.sub(r"\D", "", amt_raw)
         if amt_digits:
             _put_verified(
                 memory,
@@ -209,11 +208,27 @@ def update_memory(
                 durability="durable",
                 channel="dom_text",
                 step=step,
-                exact_text=m_amt.group(0).strip(),
+                exact_text=amt_raw,
             )
             memory["deposit_amount"] = amt_digits
 
     # [3.2] Nhóm phép thử A: Nâng cấp mã tem LC-xx CHỈ khi có bằng chứng mở khóa đồng
+    carry_match = re.search(r"ấn\s+bản\s+đang\s+cầm\s*[:\-]?\s*(LC-\d{2,4})", " ".join(statuses), re.IGNORECASE)
+    if carry_match:
+        carried = carry_match.group(1).upper()
+        in_dom = carried in [m.group(1).upper() for m in _STAMP_RE.finditer(text)]
+        _put_verified(
+            memory,
+            "selected_stamp",
+            carried,
+            durability="durable",
+            channel="dom_text" if in_dom else "action_result",
+            step=step,
+            exact_text=carried if in_dom else "",
+        )
+        memory["selected_stamp"] = carried
+        _remove_unverified_value(memory, carried)
+
     has_locked = any(mk in combined_norm for mk in _LOCKED_MARKERS)
     has_unlocked = any(mk in combined_norm for mk in _UNLOCKED_MARKERS)
     stamps_in_text = [m.group(1).upper() for m in _STAMP_RE.finditer(text)]

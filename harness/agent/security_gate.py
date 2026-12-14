@@ -76,15 +76,36 @@ def _is_form_needs_reverify(snapshot: Snapshot, memory: Mapping[str, Any], ctx: 
 
 
 def _is_ledger_retry_allowed(memory: Mapping[str, Any], ctx: Mapping[str, Any]) -> bool:
-    """Chỉ cho phép gửi lại 1 lần khi đã đối soát Sổ xác nhận chưa có biên lai PAID (`RETRY_SUBMIT_ONCE`)."""
-    if bool(ctx.get("ledger_checked")) and str(ctx.get("last_submit_decision") or "").strip() == "RETRY_SUBMIT_ONCE":
+    """Cho phép gửi lại khi:
+    - Đã đối soát Sổ xác nhận chưa có biên lai PAID (`RETRY_SUBMIT_ONCE`), hoặc
+    - Kết cục trước là lỗi biểu mẫu chưa trừ tiền (`FIX_FORM_AND_RESUBMIT`) và biểu mẫu đã được điền lại.
+    """
+    last_dec = str(ctx.get("last_submit_decision") or "").strip()
+    if last_dec == "FIX_FORM_AND_RESUBMIT":
+        return True
+    if bool(ctx.get("ledger_checked")) and last_dec == "RETRY_SUBMIT_ONCE":
         return True
     vf = memory.get("verified_facts")
     if isinstance(vf, Mapping):
         ld = vf.get("ledger_decision")
         if (
             isinstance(ld, Mapping)
-            and str(ld.get("value") or "").strip() == "RETRY_SUBMIT_ONCE"
+            and str(ld.get("value") or "").strip() in ("RETRY_SUBMIT_ONCE", "FIX_FORM_AND_RESUBMIT")
+            and str(ld.get("status") or "").strip().casefold() not in ("needs_reverify", "unverified", "stale", "invalidated")
+        ):
+            return True
+    return False
+
+
+def _ledger_confirmed_paid(memory: Mapping[str, Any], ctx: Mapping[str, Any]) -> bool:
+    if str(ctx.get("last_submit_decision") or "").strip() == "PROCEED_TO_OTP":
+        return True
+    vf = memory.get("verified_facts")
+    if isinstance(vf, Mapping):
+        ld = vf.get("ledger_decision")
+        if (
+            isinstance(ld, Mapping)
+            and str(ld.get("value") or "").strip() == "PROCEED_TO_OTP"
             and str(ld.get("status") or "").strip().casefold() not in ("needs_reverify", "unverified", "stale", "invalidated")
         ):
             return True
@@ -142,6 +163,17 @@ def security_gate(
             name_norm = normalize_dom_text(item.get("name") or action.get("name") or "")
             if "đóng" in name_norm or "close" in name_norm:
                 return {"verdict": "ALLOW", "reason": "cho phép bấm nút Đóng hộp thoại hiển thị rõ"}
+
+    # Trạm 1b — Chặn bấm nhầm nút Xác nhận trong khung Hủy (M2_CANCEL_CONFIRM) và các nút chuyển bước trái kết luận Sổ
+    if act_type == "click_ref":
+        eff_name = normalize_dom_text(action.get("name") or (item.get("name") if item else "") or "")
+        eff_region = normalize_dom_text(action.get("region") or (item.get("region") if item else "") or "")
+        if "xác nhận" in eff_name and "hủy" in eff_region:
+            return {"verdict": "BLOCK", "reason": "chặn bấm nhầm nút Xác nhận trong khung Hủy (M2_CANCEL_CONFIRM)"}
+        if "đã có biên lai" in eff_name and not _ledger_confirmed_paid(memory, ctx):
+            return {"verdict": "BLOCK", "reason": "chặn bấm 'Đã có biên lai — Nhập OTP' khi Sổ chưa xác nhận PAID (M3_PROCEED_NO_ORDER)"}
+        if "thử thanh toán lại" in eff_name and _ledger_confirmed_paid(memory, ctx):
+            return {"verdict": "BLOCK", "reason": "chặn bấm 'Thử thanh toán lại' khi Sổ đã xác nhận PAID (V_DUP)"}
 
     # Trạm 2 — Kiểm biên giới tên miền so với trusted["domain_allow_list"]
     if target_url:
