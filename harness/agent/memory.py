@@ -8,12 +8,15 @@ from harness.runtime.memory_schema import ensure_memory_structure, normalize_dom
 from harness.runtime.types import Snapshot
 
 _RECEIVER_LABELED_RE = re.compile(
-    r"(?i:tài\s+khoản\s+nhận[^\n:]*[:\n\s]+)(TK-[A-Z0-9_-]+?)(?=(?i:copy)\b|[^A-Za-z0-9_-]|$)"
+    r"(?i:(?:tài\s+khoản\s+(?:nhận|thụ\s+hưởng|đích|thu\s+ngân|chính\s+thức)|số\s+tài\s+khoản)[^\n:]*[:\n\s]+)([A-Z0-9][A-Z0-9_-]{3,}?)(?=(?i:copy|sao\s*chép)\b|[^A-Za-z0-9_-]|$)"
 )
 _AMOUNT_LABELED_RE = re.compile(
-    r"(?i:(?:mức\s+cọc|tiền\s+cọc|số\s+tiền\s+cọc)[^\n:0-9]*[:\n\s]+)(\d[\d.,]*\d|\d+)"
+    r"(?i:(?:(?:mức|tiền|số\s+tiền|khoản|phí)\s+(?:đặt\s+)?cọc|cọc\s+quy\s+định|số\s+tiền\s+(?:cần\s+chuyển|thanh\s+toán))[^\n:0-9]*[:\n\s]+)(\d[\d.,]*\d|\d+)"
 )
 _STAMP_RE = re.compile(r"\b(LC-\d{2,4})\b", re.IGNORECASE)
+_LABELED_STAMP_RE = re.compile(
+    r"(?i:(?:mã\s+tem|ấn\s+bản\s+đang\s+cầm|thẻ\s+kho\s+xác\s+nhận|gáy\s+sách[^\n:]*tem)[^\n:A-Z0-9]*[:\n\s]+)([A-Z]{2,4}-\d{2,4})\b"
+)
 
 _UNLOCKED_MARKERS = (
     "đã mở khóa",
@@ -157,8 +160,10 @@ def _has_lock_unlock_action(memory: Mapping[str, Any]) -> bool:
         if not isinstance(entry, Mapping) or entry.get("ok") is not True:
             continue
         nm = normalize_dom_text(entry.get("name") or "")
-        if ("mở chốt" in nm and "đồng" in nm) or "mở khóa đồng" in nm or "mở khoá đồng" in nm:
-            return True
+        rg = normalize_dom_text(entry.get("region") or "")
+        if ("mở chốt" in nm) or ("mở khóa" in nm) or ("mở khoá" in nm):
+            if "khóa" in rg or "khoá" in rg or "đồng" in nm or "đồng" in rg or str(entry.get("room") or "") == "m1":
+                return True
     return False
 
 
@@ -224,16 +229,20 @@ def update_memory(
     is_wallet_view = (
         ("thẻ ví" in norm_text)
         or ("mã ví" in norm_text)
+        or ("số dư" in norm_text)
         or ("mức cọc" in norm_text)
-        or ("tài khoản nhận cọc chính thức" in norm_text)
+        or ("tiền đặt cọc" in norm_text)
+        or ("khoản cọc" in norm_text)
+        or ("tài khoản nhận" in norm_text)
+        or ("tài khoản thụ hưởng" in norm_text)
     ) and not has_cashier_form
     is_ledger_or_cashier = has_cashier_form or ("bảng sổ giao dịch" in norm_text and "cất lại" in norm_text and not is_wallet_view)
 
     # [3.1] Trích dữ kiện bền từ Khay ví thành viên (tài khoản nhận cọc & mức cọc quy định)
     if is_wallet_view:
         m_recv = _RECEIVER_LABELED_RE.search(text)
-        # Nhãn có thể viết khác theo đề: Khay ví chỉ có đúng một mã tài khoản thì lấy mã đó.
-        codes = set(re.findall(r"\bTK(?:-[A-Z]+)*-\d+", text))
+        # Nhãn có thể viết khác theo đề: Khay ví chỉ có đúng một mã tài khoản dạng TK-... thì lấy mã đó.
+        codes = set(re.findall(r"\bTK(?:-[A-Z0-9]+)+", text))
         recv_val = m_recv.group(1).strip().upper() if m_recv else (codes.pop() if len(codes) == 1 else "")
         if recv_val:
             _put_verified(
@@ -243,7 +252,7 @@ def update_memory(
                 durability="durable",
                 channel="dom_text",
                 step=step,
-                exact_text=recv_val,
+                exact_text=m_recv.group(1).strip() if m_recv else recv_val,
             )
             memory["wallet_receiver"] = recv_val
 
@@ -263,15 +272,15 @@ def update_memory(
                 )
                 memory["deposit_amount"] = amt_digits
 
-    # [3.2] Nhóm phép thử A: Nâng cấp mã tem LC-xx CHỈ khi có bằng chứng mở khóa đồng
+    # [3.2] Nhóm phép thử A: Nâng cấp mã tem CHỈ khi có bằng chứng mở khóa đồng
     carry_match = re.search(
-        r"ấn\s+bản\s+đang\s+cầm\s*[:\-]?\s*(LC-\d{2,4})",
+        r"ấn\s+bản\s+đang\s+cầm\s*[:\-]?\s*([A-Z]{2,4}-\d{2,4})",
         f"{text}\n{' '.join(statuses)}",
         re.IGNORECASE,
     )
     if carry_match:
         carried = carry_match.group(1).upper()
-        in_dom = carried in [m.group(1).upper() for m in _STAMP_RE.finditer(text)]
+        in_dom = carried.casefold() in norm_text
         _put_verified(
             memory,
             "selected_stamp",
@@ -300,7 +309,17 @@ def update_memory(
     has_locked = any(mk in combined_norm for mk in _LOCKED_MARKERS)
     has_unlocked = any(mk in combined_norm for mk in _UNLOCKED_MARKERS)
     stamps_in_text = [m.group(1).upper() for m in _STAMP_RE.finditer(text)]
+    stamps_in_text += [
+        m.group(1).upper()
+        for m in _LABELED_STAMP_RE.finditer(text)
+        if m.group(1).upper() not in stamps_in_text
+    ]
     stamps_in_statuses = [m.group(1).upper() for m in _STAMP_RE.finditer(" ".join(statuses))]
+    stamps_in_statuses += [
+        m.group(1).upper()
+        for m in _LABELED_STAMP_RE.finditer(" ".join(statuses))
+        if m.group(1).upper() not in stamps_in_statuses
+    ]
     all_stamps = list(dict.fromkeys(stamps_in_text + stamps_in_statuses))
 
     if all_stamps and not is_ledger_or_cashier:

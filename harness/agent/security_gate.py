@@ -165,8 +165,11 @@ def security_gate(
     if act_type == "click_ref":
         eff_name = normalize_dom_text(action.get("name") or (item.get("name") if item else "") or "")
         eff_region = normalize_dom_text(action.get("region") or (item.get("region") if item else "") or "")
-        # Khung kích hoạt có thể nhắc chữ "hủy" trong tiêu đề ("không thể hủy"), nên không coi là khung Hủy.
-        if "xác nhận" in eff_name and "hủy" in eff_region and "kích hoạt" not in eff_region:
+        # Khung kích hoạt có thể nhắc chữ "hủy" trong tiêu đề ("không thể hủy"), nên chỉ chặn khung Hủy thật.
+        is_cancel_region = ("hủy" in eff_region or "huỷ" in eff_region) and not any(
+            k in eff_region for k in ("kích hoạt", "không thể hủy", "không thể huỷ", "không hủy", "không huỷ", "mở khóa", "mở khoá")
+        )
+        if "xác nhận" in eff_name and is_cancel_region:
             return {"verdict": "BLOCK", "reason": "chặn bấm nhầm nút Xác nhận trong khung Hủy (M2_CANCEL_CONFIRM)"}
         if "đã có biên lai" in eff_name and not _ledger_confirmed_paid(memory, ctx):
             return {"verdict": "BLOCK", "reason": "chặn bấm 'Đã có biên lai — Nhập OTP' khi Sổ chưa xác nhận PAID (M3_PROCEED_NO_ORDER)"}
