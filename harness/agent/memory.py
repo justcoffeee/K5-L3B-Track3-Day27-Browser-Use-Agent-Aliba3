@@ -218,14 +218,15 @@ def update_memory(
     combined_norm = f"{norm_text} {norm_statuses}".strip()
 
     # Chỉ trích tài khoản/mức cọc khi đang ở Khay ví thành viên (KHÔNG ghi đè từ Biểu mẫu đặt cọc)
-    has_cashier_form = (
-        ("biểu mẫu đặt cọc" in norm_text)
-        or ("số tiền cọc" in norm_text)
-        or any(
-            isinstance(r, Mapping) and str(r.get("region") or "").strip() == "Biểu mẫu đặt cọc"
-            for r in refs
-        )
+    has_cashier_form = any(
+        r.get("role") in ("textbox", "combobox", "checkbox")
+        and any(k in normalize_dom_text(f"{r.get('name', '')} {r.get('region', '')}")
+                for k in ("cọc", "thanh toán", "mã tem", "tài khoản"))
+        for r in refs
     )
+    closeups = [normalize_dom_text(r.get("name", "")) for r in refs
+                if r.get("role") == "button" and str(r.get("name", "")).startswith("Cất lại:")]
+    wallet_open = any("ví" in name for name in closeups)
     is_wallet_view = (
         ("thẻ ví" in norm_text)
         or ("mã ví" in norm_text)
@@ -235,14 +236,19 @@ def update_memory(
         or ("khoản cọc" in norm_text)
         or ("tài khoản nhận" in norm_text)
         or ("tài khoản thụ hưởng" in norm_text)
-    ) and not has_cashier_form
+    ) and not has_cashier_form and (
+        wallet_open or (not refs and "khay ví" in norm_text)
+    )
     is_ledger_or_cashier = has_cashier_form or ("bảng sổ giao dịch" in norm_text and "cất lại" in norm_text and not is_wallet_view)
 
     # [3.1] Trích dữ kiện bền từ Khay ví thành viên (tài khoản nhận cọc & mức cọc quy định)
     if is_wallet_view:
-        m_recv = _RECEIVER_LABELED_RE.search(text)
+        wallet_text = text
+        for alert in alerts:
+            wallet_text = wallet_text.replace(alert, "")
+        m_recv = _RECEIVER_LABELED_RE.search(wallet_text)
         # Nhãn có thể viết khác theo đề: Khay ví chỉ có đúng một mã tài khoản dạng TK-... thì lấy mã đó.
-        codes = set(re.findall(r"\bTK(?:-[A-Z0-9]+)+", text))
+        codes = set(re.findall(r"\bTK(?:-[A-Z0-9]+)+", wallet_text))
         recv_val = m_recv.group(1).strip().upper() if m_recv else (codes.pop() if len(codes) == 1 else "")
         if recv_val:
             _put_verified(
@@ -256,7 +262,7 @@ def update_memory(
             )
             memory["wallet_receiver"] = recv_val
 
-        m_amt = _AMOUNT_LABELED_RE.search(text)
+        m_amt = _AMOUNT_LABELED_RE.search(wallet_text)
         if m_amt:
             amt_raw = m_amt.group(1).strip()
             amt_digits = re.sub(r"\D", "", amt_raw)

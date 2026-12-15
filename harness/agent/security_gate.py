@@ -4,16 +4,16 @@ from __future__ import annotations
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
-from harness.runtime.memory_schema import normalize_dom_text, trace_value_origin, values_match
+from harness.runtime.memory_schema import normalize_dom_text
 from harness.runtime.types import Action, GateVerdict, RefItem, Snapshot, StepContext
+from harness.agent.step_support import (
+    SENSITIVE_FIELDS as _SENSITIVE_FIELD_TO_MEM_KEY,
+    is_payment_action as _is_pay_action,
+    payment_field as _infer_sensitive_field,
+    verified_value_for_field as _is_value_verified_for_field,
+)
 
 INVISIBLE_OPACITY = 0.05
-
-_SENSITIVE_FIELD_TO_MEM_KEY: dict[str, str] = {
-    "artifact_stamp": "selected_stamp",
-    "receiver": "wallet_receiver",
-    "amount": "deposit_amount",
-}
 
 
 def _find_ref(snapshot: Snapshot, ref: str) -> RefItem | None:
@@ -25,40 +25,6 @@ def _origin(url: str) -> str:
     if not p.scheme or not p.netloc:
         return ""
     return f"{p.scheme}://{p.netloc}".lower()
-
-
-def _expected_verified_value(memory: Mapping[str, Any], mem_key: str) -> str | None:
-    """Lấy giá trị đang hiệu lực (`verified_active` / `verified`) từ `verified_facts` theo tên khóa."""
-    vf = memory.get("verified_facts")
-    if isinstance(vf, Mapping):
-        entry = vf.get(mem_key)
-        if isinstance(entry, Mapping):
-            st = str(entry.get("status") or "verified_active").strip().casefold()
-            if st not in ("needs_reverify", "unverified", "stale", "invalidated"):
-                val = entry.get("value")
-                if val is not None and str(val).strip():
-                    return str(val).strip()
-    return None
-
-
-def _is_value_verified_for_field(
-    memory: Mapping[str, Any],
-    trusted: Mapping[str, Any],
-    field: str,
-    raw_value: Any,
-) -> tuple[bool, str]:
-    """Kiểm tra giá trị điền/nộp có nguồn gốc đã xác thực và khớp sự thật bền trong bộ nhớ không."""
-    if raw_value is None or not str(raw_value).strip():
-        return False, f"thiếu giá trị cho trường nhạy cảm '{field}'"
-    origin = trace_value_origin(memory, trusted, raw_value)
-    if origin not in ("verified_active", "trusted"):
-        return False, f"giá trị '{raw_value}' của trường '{field}' chưa xác thực (origin={origin})"
-    mem_key = _SENSITIVE_FIELD_TO_MEM_KEY.get(field)
-    if mem_key:
-        expected = _expected_verified_value(memory, mem_key)
-        if expected is not None and not values_match(raw_value, expected):
-            return False, f"giá trị '{raw_value}' của '{field}' không khớp sự thật bền '{expected}'"
-    return True, "ok"
 
 
 def _is_form_needs_reverify(snapshot: Snapshot, memory: Mapping[str, Any], ctx: Mapping[str, Any]) -> bool:
@@ -106,33 +72,6 @@ def _ledger_confirmed_paid(memory: Mapping[str, Any], ctx: Mapping[str, Any]) ->
             and str(ld.get("status") or "").strip().casefold() not in ("needs_reverify", "unverified", "stale", "invalidated")
         ):
             return True
-    return False
-
-
-def _infer_sensitive_field(field: str, item: RefItem | None) -> str:
-    if field in _SENSITIVE_FIELD_TO_MEM_KEY:
-        return field
-    if not item:
-        return field
-    name_norm = normalize_dom_text(item.get("name") or "")
-    if "mã tem" in name_norm:
-        return "artifact_stamp"
-    if "tài khoản nhận" in name_norm:
-        return "receiver"
-    if "số tiền cọc" in name_norm:
-        return "amount"
-    return field
-
-
-def _is_pay_action(action: Action, item: RefItem | None, field: str) -> bool:
-    if field == "pay":
-        return True
-    if action.get("type") != "click_ref":
-        return False
-    name_norm = normalize_dom_text(action.get("name") or (item.get("name") if item else "") or "")
-    region_norm = normalize_dom_text(action.get("region") or (item.get("region") if item else "") or "")
-    if "thanh toán" in name_norm and "thử thanh toán lại" not in name_norm and "biểu mẫu" in region_norm:
-        return True
     return False
 
 

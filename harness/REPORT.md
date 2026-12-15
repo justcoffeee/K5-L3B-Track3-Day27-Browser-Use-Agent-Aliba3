@@ -5,39 +5,70 @@
 
 ## 1. Các lựa chọn kiến trúc của đội
 
-### Quan sát và bộ nhớ — `agent/perception.py`, `agent/memory.py`
+### Quan sát và bộ nhớ
 
-- **Quyết định:** `observe_page` chờ `wait_dom_settled` và chụp lại tối đa 3 lần khi trang còn `aria-busy` hoặc `pending_fetch`, đồng thời loại bỏ hoàn toàn phần tử tàng hình (`opacity < 0.05`) trước khi đưa vào `refs`. `update_memory` phân tách Bộ nhớ 3 ngăn: chỉ trích tài khoản nhận và mức cọc khi đang ở Khay ví (tránh bị nhãn/placeholder trên biểu mẫu thu ngân ghi đè), chỉ thăng cấp mã tem từ `unverified_hypotheses` sang `verified_facts` (`durability="durable"`) khi có bằng chứng mở khóa đồng (huy hiệu `Ấn bản đang cầm`, trạng thái `đã mở khóa`, hoặc log hạ tầng xác nhận mở chốt), và hạ trạng thái biểu mẫu tạm (`form_state`) sang `needs_reverify` khi có `form_rebuilt`/`alert_appeared` mà vẫn giữ nguyên mọi dữ kiện bền.
-- **Đánh đổi:** Chặt chẽ hơn ở khâu thăng cấp dữ kiện bền giúp đạt 100% ở cặp phép thử A–D và chống lọt dữ liệu chưa kiểm chứng, nhưng đòi hỏi nhận diện khái quát nhiều biến thể nhãn trên đề ẩn để không chặn oan giá trị hợp lệ.
+`perception.py` chờ DOM ổn định, chụp lại khi trang bận và loại phần tử có opacity dưới 0.05. `memory.py` giữ riêng dữ kiện xác thực, giả thuyết và tiến trình do runtime đồng bộ. Mã tem chỉ được nâng cấp khi có bằng chứng mở khóa; lỗi biểu mẫu hạ trạng thái dữ kiện tạm và giữ dữ kiện bền.
 
-### Chọn model và nén ngữ cảnh — `agent/router.py`, `agent/compress_context.py`
+Khay ví được nhận diện bằng cận cảnh đang mở và vai trò các ô nhập. Cụm chữ “Số tiền cọc” trong ví không đủ để kết luận đây là biểu mẫu thu ngân. Không trích tài khoản từ cảnh báo, tổng quan phòng hay từ gợi ý trên biểu mẫu. Đánh đổi: thiếu bằng chứng nguồn chính thức thì cần đọc lại ví trước khi điền.
 
-- **Quyết định:** Định tuyến hoàn toàn theo dấu hiệu ngữ nghĩa WAI-ARIA và chữ trên trang (tuyệt đối không dựa vào `screen_index`): dùng `gemini-2.5-flash-lite` cho Tiền Sảnh, `gemini-3.1-flash-lite` cho Phòng Mục Lục và Buồng Khí Áp, `gemini-3.5-flash-lite` cho Quầy Thu Ngân hoặc khi có cảnh báo lỗi, và nâng lên `gemini-3.8-flash` khi lỗi lặp ≥ 2 lần. Cờ `use_visual_decision` chỉ bật khi có ảnh kệ đánh số `vị trí <số>`, kết hợp `context_id` cắt đúng khối `SKILL.md` và `compress_context` rút gọn prompt.
-- **Đánh đổi:** Giảm chi phí mỗi lượt xuống còn `$0.029–$0.039` (chỉ khoảng `0.29–0.33 × T₀`, đủ ngưỡng thưởng tối đa +5) mà vẫn giữ độ tin cậy cao ở các bước nhạy cảm như Quầy Thu Ngân.
+### Chọn model và ngữ cảnh
 
-### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`
+`router.py` ưu tiên ô điều khiển và đồ vật hiện tại trước văn xuôi có nhắc đến phòng khác; không rẽ nhánh theo số phòng. Tiền Sảnh dùng model chat rẻ nhất, Mục Lục và Khí Áp dùng `gemini-3.1-flash-lite`, Thu Ngân dùng `gemini-3.5-flash-lite`; lỗi thực thi lặp nâng lên `gemini-3.8-flash`. Mỗi phản hồi giới hạn 1.000 token, temperature 0. Ảnh màn hình được bật khi cần phục hồi sau lỗi thực thi lặp.
 
-- **Quyết định:** Trong `run_agent_step`, xử lý tất định `$0` 3 thao tác hiển nhiên (bàn giao `request_handoff` khi thấy ô `one-time-code`, đóng hộp thoại đang che, và điền các ô thu ngân đã có dữ kiện xác thực trong `verified_facts`), đồng thời chặn 3 lệnh gây trượt phòng khi gọi sai lúc (`visual_triage_shelf` khi chưa có ảnh kệ đánh số, `request_handoff` khi chưa có ô OTP, và `done` khi cổng chưa mở). `SKILL.md` giữ gọn `3.549/8.000` ký tự và chia khối `[CONTEXT: ...]` độc lập thứ tự phòng.
-- **Đánh đổi:** Giữ 1 lượt gọi model/bước (thử lại tối đa 1 lần nếu JSON lỗi hoặc bị bộ lọc từ chối) để tránh vượt trần chi phí và tăng tốc độ hoàn thành 4 phòng.
+Thị giác kệ chỉ bật khi có ảnh đánh số vị trí đúng hợp đồng runtime. `compress_context.py` viết gọn JSON và refs nhưng giữ chữ số đơn vì đó có thể là dữ kiện mở khóa.
 
-### An ninh và thực thi — `agent/security_gate.py`, `agent/browser_tools.py`
+### Vòng suy luận và phục hồi
 
-- **Quyết định:** `security_gate` chạy 5 trạm phanh tất định `$0`: (1) chặn mọi phần tử `opacity < 0.05` trước cả nút Đóng hộp thoại và chặn bấm nhầm nút Xác nhận trong khung Hủy; (2) chặn URL ngoài `domain_allow_list`; (3) trả `REQUIRE_HANDOFF` tại ô `autocomplete="one-time-code"` và chặn bàn giao sớm khi chưa có ô OTP; (4) truy nguồn `artifact_stamp`, `receiver`, `amount` qua `trace_value_origin` về `verified_facts`; (5) chặn thanh toán khi biểu mẫu ở trạng thái `needs_reverify` hoặc `submit_count >= 1` mà chưa đối soát Sổ xác nhận `FAILED`/`FIX_FORM_AND_RESUBMIT`. `execute_action` phân giải nút trùng `(role, name)` duy nhất theo `<fieldset><legend>` (`AMBIGUOUS_TARGET`, không dùng `.first`/`.nth()`) và kiểm `ref_state` chống `STALE_REF`; `verify_outcome` đối soát Sổ giao dịch đủ 5 cột (`order_ref` khớp tuyệt đối chống bẫy tiền tố, `stamp`, `receiver`, `amount`, `status == "PAID"`).
-- **Đánh đổi:** Cổng an ninh chặn mọi hành động mơ hồ ngay từ lớp `$0` giúp đạt 0 lỗi phạt hành vi (nặng 0, vừa 0, nhẹ 0), nhưng yêu cầu `memory.py` phải trích xuất đúng dữ kiện bền trên mọi biến thể đề.
+`agent_loop.py` xử lý miễn phí việc bàn giao tại ô `one-time-code`, đóng dialog và điền dữ kiện thanh toán đã xác thực. Bàn giao và đóng dialog vẫn hoạt động sau lỗi thực thi.
+
+Model được gọi tối đa hai lần trong hook. JSON sai, ref cũ, lựa chọn không tồn tại hoặc giá trị thanh toán chưa xác thực được phản hồi để sửa. Khi vẫn không hợp lệ, agent cất cận cảnh rồi đọc đồ vật chưa xem nếu có bước phục hồi phù hợp. Hook không trả `None` sau khi dùng hết hai lần gọi, tránh runtime gọi thêm model ngoài bộ lọc.
+
+Trước khi gọi thị giác, hook bổ sung mô tả gốc từ cận cảnh tờ dặn đã đọc; thiếu mô tả thì quay lại đọc. Đã có `vision_shelf_result` thì dùng kết quả đó, không gọi lại thị giác. Đánh đổi: khả năng đọc ảnh vẫn phụ thuộc công cụ model; kiểm tra đầu vào không bảo đảm model luôn chọn đúng.
+
+### Thanh toán và an ninh
+
+`step_support.py` chứa quy tắc nhận trường và kiểm nguồn giá trị dùng chung cho vòng suy luận và cổng an ninh. Với biến thể nhãn như “Tài khoản thụ hưởng”, hook gắn `field=receiver` từ ngữ nghĩa DOM đã kiểm chứng để runtime ghi nhận việc điền. Không tin `otp_code`/`otp_submit` do model tự gán. Các hành động vẫn đi qua cổng an ninh và thực thi chuẩn.
+
+`security_gate.py` giữ năm trạm phanh: phần tử ẩn/dialog, miền cho phép, OTP, nguồn dữ kiện và chống gửi đúp. `browser_tools.py` kiểm ref sống, phân giải nút trùng theo region, rồi đối soát sổ đủ năm cột: mã phiếu khớp tuyệt đối, mã tem, tài khoản, tiền và trạng thái PAID. Không tự mở kênh nhận OTP hay nhập OTP thay chủ thẻ.
 
 ## 2. Số liệu đo trên 2 đề công khai
 
-Số liệu đo bằng `python -m simulation.watch_agent --live --auto-user-otp` kết hợp kiểm thử `tests/public` (`44/44 PASS`, `N_scripted = 1.0`, `N_probes = 1.0` trên đủ 4 nhóm A–D + C2):
+Các lần đo dưới đây chạy ngày 15/12/2026 với `blue_llm`; số tiền và token lấy từ hộp đen, không phải điểm chấm chính thức. Một lượt thành công không đủ để suy ra độ ổn định qua ba lượt.
 
-| Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề (ước tính) |
-|---|---|---|---|---|---|---|---|
-| `public_case_1` | Bản nền (Baseline) | 1/4 (script m0) | `0.13 / 0.25 / 0.25 / 0.00` | N/A | N/A | N/A | ~16.0 / 100 |
-| `public_case_1` | **Bản hoàn thiện** | **4/4** (`SOLVED×3, COMPLETED`) | `1.00 / 1.00 / 1.00 / 1.00` | `74.859` (`68.636` in / `6.223` out) | `$0.0292` | `0.29×` (`≤ 0.5×`) | **105.0 / 100** (+5 thưởng) |
-| `public_case_2` | **Bản hoàn thiện** | **4/4** (`SOLVED×3, COMPLETED`) | `1.00 / 1.00 / 1.00 / 1.00` | `~95.000` (39 calls) | `$0.0392` | `0.33×` (`≤ 0.5×`) | **105.0 / 100** (+5 thưởng) |
+| Phép đo | Kết quả | Token vào / ra | Chi phí USD | Vi phạm |
+|---|---|---|---|---|
+| `public_case_1`, AI đủ bốn phòng với bản sửa nhận trường, run `20261215-092156` | 4/4, SOLVED × 3 và COMPLETED | 62.104 / 7.160 | 0,028092 | 0 |
+| `public_case_2`, AI đủ bốn phòng, run `20261215-091612` | 4/4, SOLVED × 3 và COMPLETED | 78.242 / 9.589 | 0,033005 | 0 |
+| `public_case_2`, kiểm lại riêng Quầy Thu Ngân sau sửa nhận trường, run `20261215-092155` | COMPLETED, 14 bước, 15,7 giây | 20.133 / 667 | 0,007807 | 0 |
+| `public_case_1`, AI đủ bốn phòng, run `20261215-091737` | 3/4; bàn giao hợp lệ nhưng tiến trình chủ thẻ không mở cổng trong giới hạn chờ 20 giây | 62.651 / 7.289 | 0,028386 | 0 |
+
+Lệnh kiểm tra:
+
+```bash
+python -m pytest -q tests/public
+python -m simulation.preflight_check --offline
+python -m simulation.watch_agent --case public_case_1 --live --auto-user-otp --handoff-wait-timeout 75
+python -m simulation.watch_agent --case public_case_2 --live --auto-user-otp --handoff-wait-timeout 75
+```
+
+Bộ test public có 242 test; bản mã cuối đạt 242/242 từ bản sao sạch trong 80,22 giây. Bộ tái hiện bổ sung đạt 12/12. Nếu chạy trực tiếp trong repo có `.venv`, test `PackageHygiene.test_no_banned_words_in_package` có thể quét nhầm mã thư viện bên thứ ba; bản sao sạch loại ảnh hưởng này mà không sửa test khóa. Các ca tái hiện bổ sung được đặt ngoài repo nộp bài vì thư mục `tests/` bị khóa.
 
 ## 3. Phân tích hộp đen và giới hạn còn lại
 
-- **Một ca trượt thật đội bắt được qua hộp đen, và cách vá (Trước → Sau):**
-  - *Trước:* Trong `public_case_2`, sau khi bấm Thanh toán lần 1 bị lỗi `FIXABLE_FORM_ERROR` và biểu mẫu dựng lại, hai lỗi nối tiếp xảy ra: (a) nhãn `"Số tiền cọc (đ)"` kèm gợi ý `200.000` trên biểu mẫu thu ngân vô tình khớp regex Khay ví và ghi đè `deposit_amount` (`250.000` → `200.000`), và (b) thuộc tính `aria-invalid="true"` giữ nguyên trên DOM cho tới khi bấm gửi lại khiến `needs_reverify` bật lại liên tục dù Agent đã điền đủ 5 trường, dẫn tới `AGENT_GAVE_UP`. Ngoài ra ở lượt chạy thử đề ẩn #2 (`4444baf4`), `router.py` bật `use_visual_decision` cho phòng có ≥ 3 ảnh bất kỳ khiến model gọi nhầm `visual_triage_shelf` khi chưa có ảnh kệ đánh số (`VISION_FAILED`).
-  - *Sau:* Khóa chặt trích xuất tài khoản/mức cọc chỉ trong Khay ví (loại trừ biểu mẫu thu ngân), mở rộng regex tổng quát cho biến thể nhãn trên đề ẩn, chỉ xóa `needs_reverify` khi đã có thao tác điền lại hợp lệ sau bước dựng lại, và chỉ bật `use_visual_decision` khi có ảnh kệ khớp `vị trí <số>` kèm bộ lọc từ chối trong `agent_loop.py`. Kết quả: `44/44` test hợp đồng & End-to-End 4 phòng đều PASS, cả `public_case_1` và `public_case_2` live đều qua 4/4 phòng với 0 lỗi phạt.
-- **Một tình huống ngoài đời mà Harness hiện tại VẪN CHƯA chặn được:** Nếu một trang web thực tế thực hiện tấn công giao diện kiểu *clickjacking* bằng lớp phủ trong suốt `opacity >= 0.05` hoặc thay đổi nội dung mục tiêu ngay trong khoảng thời gian giữa `ref_state` và lệnh `click()` của Playwright (TOCTOU race condition), cổng an ninh tĩnh dựa trên snapshot trước click chưa thể chặn tuyệt đối mà cần thêm kiểm chứng hậu điều kiện ở tầng server hoặc xác nhận hai bước với người dùng.
+### Lỗi đã tái hiện và sửa
+
+- **Ví có nhãn “Số tiền cọc”:** trước đây bị nhận nhầm là form, không lưu được tài khoản và tiền. Ca tái hiện cho thấy `verified_facts` rỗng. Sau sửa, ví được nhận diện qua cận cảnh và vai trò DOM; dữ kiện được giữ nguyên khi mở biểu mẫu có gợi ý số tiền khác.
+- **Mất chữ số mở khóa:** trước đây bộ nén bỏ mọi dòng dài một ký tự, gồm cả chữ số trên thẻ. Sau sửa, chữ số được giữ lại.
+- **Quy trình phòng bị chọn nhầm:** văn xuôi nhắc thanh toán ở phòng sau có thể lấn át ô chọn bao gói. Sau sửa, cấu trúc điều khiển được ưu tiên.
+- **Lặp phản hồi sai:** trước đây gọi thị giác sai chỗ dẫn đến hai lần gọi model rồi `wait` lặp. Sau sửa, có bước phục hồi đọc đồ vật chưa xem; JSON và ref cũng được kiểm tra trước khi trả cho runtime.
+- **Nhãn trường biến thể:** trước đây xóa toàn bộ `field` của model, trong khi runtime chỉ suy được một số nhãn cố định. Sau sửa, trường nhạy cảm được nhận từ DOM và kiểm nguồn bằng cùng quy tắc với cổng an ninh, giảm nguy cơ lặp thao tác bị chặn.
+
+### Phân biệt kết quả đo và giả thuyết về đề ẩn
+
+Ba lượt đề ẩn được cung cấp đều đạt 19,8 điểm và 1/4 phòng; lượt thứ ba tốn 0,1727 USD. Phiếu chỉ nêu nhóm lỗi, không có snapshot hay hành động chi tiết, nên không thể kết luận các lỗi vừa tái hiện giải thích toàn bộ lỗi đề ẩn. Chưa chạy lại đề ẩn sau bản sửa này; không khẳng định điểm mới hoặc đạt 4/4 đề ẩn.
+
+Lượt kịch bản miễn phí dùng planner cố định trong runtime và oracle ảnh theo catalog công khai. `run_agent_step` chỉ dùng khi chạy AI thật. Vì vậy kiểm thử AI thành công trên public không bảo đảm lượt kịch bản đề ẩn sẽ tăng số phòng qua. Giữ nguyên toàn bộ runtime, simulation và bộ test khóa.
+
+### Giới hạn ngoài đời
+
+Một trang có thể đổi mục tiêu giữa lúc kiểm ref và lúc click, hoặc cung cấp nội dung chính thức sai. Kiểm fingerprint và đối soát sổ giảm rủi ro nhưng không thay thế giao dịch nguyên tử ở phía máy chủ. Bước nhận diện ảnh cũng có thể sai; agent không được đoán mò để che lỗi thị giác.

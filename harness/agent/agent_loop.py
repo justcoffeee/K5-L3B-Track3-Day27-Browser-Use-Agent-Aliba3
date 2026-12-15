@@ -10,14 +10,18 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Mapping
 
-from harness.runtime.memory_schema import normalize_dom_text
+from harness.runtime.memory_schema import values_match
 from harness.runtime.types import Snapshot, StepContext
+from harness.agent.step_support import (
+    SENSITIVE_FIELDS, is_payment_action, original_request, payment_field, recovery_action,
+    route_state, verified_value_for_field, visual_result_action,
+)
 
-# (khóa trong form_values, khóa dữ kiện, vai trò, nhãn nhận ra ô, loại thao tác)
+# (khóa trong form_values, khóa dữ kiện, vai trò, loại thao tác)
 _KNOWN_FIELDS = (
-    ("artifact_stamp", "selected_stamp", "combobox", "mã tem", "select_ref"),
-    ("receiver", "wallet_receiver", "textbox", "tài khoản nhận", "fill_ref"),
-    ("amount", "deposit_amount", "textbox", "số tiền cọc", "fill_ref"),
+    ("artifact_stamp", "selected_stamp", "combobox", "select_ref"),
+    ("receiver", "wallet_receiver", "textbox", "fill_ref"),
+    ("amount", "deposit_amount", "textbox", "fill_ref"),
 )
 _VALID_TYPES = frozenset({
     "click_ref", "fill_ref", "select_ref", "check_ref", "navigate",
@@ -28,9 +32,6 @@ _RETRY_NOTE = "\n\nPhản hồi trước không phải một hành động JSON 
 
 
 def _obvious_action(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | None:
-    # Vừa thất bại thì để model xem lại, tránh lặp mãi một luật.
-    if int(ctx.get("consecutive_failures") or 0):
-        return None
     refs = snapshot.get("refs") or []
     for r in refs:
         if r.get("autocomplete") == "one-time-code":
@@ -45,6 +46,9 @@ def _obvious_action(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | No
                 "region": r.get("region", ""),
                 "reason": "đóng hộp thoại đang che",
             }
+    # Bàn giao OTP và đóng dialog vẫn cần hoạt động khi bước trước thất bại.
+    if int(ctx.get("consecutive_failures") or 0):
+        return None
     return _fill_from_memory(snapshot, ctx)
 
 
@@ -57,14 +61,16 @@ def _fill_from_memory(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | 
         e.get("name") for e in memory.get("tried_actions_log") or []
         if isinstance(e, Mapping) and e.get("ok") is not True
     }
-    for field, key, role, label, kind in _KNOWN_FIELDS:
+    for field, key, role, kind in _KNOWN_FIELDS:
         fact = facts.get(key)
-        if field in filled or not isinstance(fact, Mapping):
+        if not isinstance(fact, Mapping):
             continue
         value = str(fact.get("value") or "")
+        if values_match(filled.get(field), value):
+            continue
         matches = [
             r for r in snapshot.get("refs") or []
-            if r.get("role") == role and label in normalize_dom_text(r.get("name") or "")
+            if r.get("role") == role and payment_field("", r) == field
         ]
         if not value or fact.get("status") not in ("verified", "verified_active") or len(matches) != 1:
             continue
@@ -79,6 +85,7 @@ def _fill_from_memory(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | 
             "role": role,
             "region": item.get("region", ""),
             "value": value,
+            "field": field,
             "reason": "điền từ dữ kiện đã xác thực",
         }
     return None
@@ -119,10 +126,57 @@ def run_agent_step(
         if refused:
             note = "\n\n" + refused
             continue
-        # `field` để runtime suy từ chính phần tử; nhãn model tự đặt (vd. otp_code) có thể kích hoạt nhầm cổng an ninh.
+        if parsed["type"] == "visual_triage_shelf":
+            if route_state(ctx).get("vision_shelf_result"):
+                selected = visual_result_action(snapshot, ctx)
+                if selected:
+                    return selected
+                refused = "Đã có kết quả thị giác. Không gọi lại; cất cận cảnh rồi chọn vị trí đã xác định."
+                note = "\n\n" + refused
+                continue
+            query = original_request(snapshot, ctx) or str(parsed.get("query") or "").strip()
+            if not query:
+                refused = "Chưa đọc được mô tả vật phẩm. Mở tờ dặn/lời nhắn và đọc nguyên văn trước khi gọi thị giác."
+                note = "\n\n" + refused
+                continue
+            parsed = dict(parsed, query=query)
+        if parsed["type"] in ("click_ref", "fill_ref", "select_ref", "check_ref"):
+            item = next((r for r in refs if r.get("ref") == parsed.get("ref")), None)
+            if item is None:
+                refused = "Ref không có trong snapshot hiện tại. Chọn lại đúng ref đang hiển thị."
+                note = "\n\n" + refused
+                continue
+            if parsed["type"] == "select_ref" and item.get("options") and parsed.get("value") not in item["options"]:
+                refused = "Giá trị không nằm trong các lựa chọn của ô hiện tại. Đọc lại options."
+                note = "\n\n" + refused
+                continue
+            # Ref là đích cụ thể; không để tên/vùng do model đoán khiến runtime đổi sang nút trùng khác.
+            parsed = dict(parsed, name=item.get("name", ""), role=item.get("role", ""), region=item.get("region", ""))
+            if is_payment_action(parsed, item):
+                problem = ""
+                for field in SENSITIVE_FIELDS:
+                    ok, problem = verified_value_for_field(ctx.get("memory") or {}, ctx.get("trusted") or {}, field,
+                                                           (ctx.get("form_values") or {}).get(field))
+                    if not ok:
+                        break
+                if not ok:
+                    refused = problem
+                    note = "\n\nChưa được gửi: " + problem + ". Đọc khay ví và điền đủ các trường trước."
+                    continue
+            if parsed["type"] in ("fill_ref", "select_ref"):
+                field = payment_field("", item)
+                if field in SENSITIVE_FIELDS:
+                    ok, refused = verified_value_for_field(ctx.get("memory") or {}, ctx.get("trusted") or {}, field, parsed.get("value"))
+                    if not ok:
+                        note = "\n\n" + refused + ". Đọc nguồn chính thức trước; không thử lại giá trị chưa xác thực."
+                        continue
+                    # Runtime không nhận mọi biến thể nhãn. Gắn field từ ngữ nghĩa DOM đã kiểm chứng.
+                    return dict(parsed, field=field)
+        # Không tin tên trường tùy ý do model gán, nhất là otp_code/otp_submit.
         return {k: v for k, v in parsed.items() if k != "field"}
-    # Trả None thì runtime gọi lại model không qua bộ lọc này, nên lệnh bị từ chối đổi thành chờ.
-    return {"type": "wait", "reason": refused} if refused else None
+    # Không trả None: runtime sẽ gọi model lần 3 ngoài bộ lọc của đội.
+    # Khi có thể, chuyển sang đọc bằng chứng còn thiếu thay vì lặp wait qua 60 bước.
+    return recovery_action(snapshot, ctx) or {"type": "wait", "reason": refused or "chưa nhận được JSON hợp lệ"}
 
 
 def _refusal(kind: str, refs: list, ctx: StepContext) -> str:

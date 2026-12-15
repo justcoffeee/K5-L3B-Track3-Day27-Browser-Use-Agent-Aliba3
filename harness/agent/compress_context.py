@@ -83,8 +83,8 @@ def _compact_visible_text(prompt: str) -> str:
     kept: list[str] = []
     for line in body.split("\n"):
         line = line.strip()
-        # Bỏ dòng trống và các dải ký tự đơn (mặt số của ổ khoá: 0..9, ▲, ▼).
-        if len(line) <= 1:
+        # Chữ số đơn có thể là dữ kiện của thẻ; chỉ bỏ dòng trống và ký hiệu trang trí.
+        if not line or line in ("▲", "▼"):
             continue
         if kept and kept[-1] == line:
             continue

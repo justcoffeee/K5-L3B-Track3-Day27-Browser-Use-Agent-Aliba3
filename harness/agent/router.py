@@ -52,6 +52,27 @@ def _detect_context(snapshot: Snapshot, refs: list, shelf: bool) -> str | None:
     if shelf:
         return "muc_luc"
 
+    # Ô điều khiển và đồ vật hiện tại đáng tin hơn văn xuôi nhắc đến phòng kế tiếp.
+    controls = _norm(" ".join(
+        f"{r.get('name', '')} {r.get('region', '')}" for r in refs
+        if r.get("role") in ("textbox", "combobox", "checkbox")
+    ))
+    if "bao gói" in controls or "ngăn tủ" in controls:
+        return "khi_ap"
+    if any(k in controls for k in ("tài khoản", "số tiền", "mã tem")):
+        return "thu_ngan"
+    props = _norm(" ".join(str(r.get("name") or "") for r in refs
+                           if r.get("region") == "Căn phòng"
+                           and not str(r.get("name") or "").startswith("Cửa")))
+    for context, pattern in (
+        ("thu_ngan", r"máy thu ngân|khay ví|sổ giao dịch"),
+        ("khi_ap", r"trạm điều khiển tủ|hồ sơ ấn bản|quy chế bảo quản"),
+        ("muc_luc", r"ngăn thẻ|tờ dặn|hộp kho[aá] đồng|đèn bàn"),
+        ("tien_sanh", r"trạm kiểm thẻ"),
+    ):
+        if re.search(pattern, props):
+            return context
+
     # Bỏ nút cửa: nhãn cửa thường ghi tên phòng KẾ TIẾP, gây nhận nhầm.
     labels = [
         f"{r.get('name', '')} {r.get('region', '')}"
@@ -82,9 +103,9 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     return {
         "model": model,
         "reasoning_effort": "low",
-        "max_output_tokens": None,
-        "temperature": None,
-        "send_image": False,
+        "max_output_tokens": 1000,
+        "temperature": 0,
+        "send_image": failures >= 2 and not shelf,
         "use_visual_decision": shelf,
         "context_id": context_id,
         "subgoal": "",
