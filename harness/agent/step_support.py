@@ -8,8 +8,27 @@ from typing import Any, Mapping
 from harness.runtime.memory_schema import normalize_dom_text, trace_value_origin, values_match
 
 SENSITIVE_FIELDS = {"artifact_stamp": "selected_stamp", "receiver": "wallet_receiver", "amount": "deposit_amount"}
-# Runtime có thể tự thử lại JSON một lần. 4 × 16 × 2 vẫn chừa chỗ trong trần 140 cho công cụ thị giác/triage.
-MAX_ROOM_CHAT_CALLS = 16
+# Chặn lặp riêng với giới hạn phòng: đọc tài liệu mới không phải là bế tắc.
+MAX_ROOM_CHAT_CALLS = 28
+MAX_STAGNANT_CHAT_CALLS = 8
+MAX_RUN_CHAT_CALLS = 60
+# Chỉ đếm lời gọi của hook; runtime có thể thử lại JSON hai lần và còn gọi oracle.
+# Bộ đếm theo lượt sống qua việc runtime tạo memory mới sau một phòng trượt.
+_RUN_USAGE: dict[str, Any] = {}
+
+
+def run_usage(ctx: Mapping[str, Any]) -> dict[str, Any] | None:
+    if "case_id" not in ctx or "run_index" not in ctx:
+        return None
+    key = (ctx["case_id"], ctx["run_index"])
+    remaining = ctx.get("budget_remaining_usd")
+    last = _RUN_USAGE.get("remaining")
+    restarted = isinstance(remaining, (int, float)) and isinstance(last, (int, float)) and remaining > last + 0.000001
+    if _RUN_USAGE.get("key") != key or restarted:
+        _RUN_USAGE.clear()
+        _RUN_USAGE.update(key=key, chat_calls=0, rooms=set())
+    _RUN_USAGE["remaining"] = remaining
+    return _RUN_USAGE
 
 
 def room_identity(snapshot: Mapping[str, Any]) -> str:

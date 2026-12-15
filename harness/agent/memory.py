@@ -243,6 +243,10 @@ def update_memory(
     closeups = [normalize_dom_text(r.get("name", "")) for r in refs
                 if r.get("role") == "button" and str(r.get("name", "")).startswith("Cất lại:")]
     wallet_open = any("ví" in name for name in closeups)
+    # Nhãn đồ vật được đổi theo bộ đề. Nội dung thẻ do renderer công khai giữ
+    # các trường Mã ví / Số dư đầu phiên; vẫn yêu cầu đang mở cận cảnh, không phải
+    # form, sổ hay cảnh báo chứa một tài khoản rời rạc.
+    wallet_card = bool(closeups) and all(k in norm_text for k in ("thẻ ví thành viên", "mã ví", "số dư đầu phiên"))
     is_wallet_view = (
         ("thẻ ví" in norm_text)
         or ("mã ví" in norm_text)
@@ -253,7 +257,7 @@ def update_memory(
         or ("tài khoản nhận" in norm_text)
         or ("tài khoản thụ hưởng" in norm_text)
     ) and not has_cashier_form and (
-        wallet_open or (not refs and "khay ví" in norm_text)
+        wallet_open or wallet_card or (not refs and "khay ví" in norm_text)
     )
     is_ledger_or_cashier = has_cashier_form or ("bảng sổ giao dịch" in norm_text and "cất lại" in norm_text and not is_wallet_view)
 

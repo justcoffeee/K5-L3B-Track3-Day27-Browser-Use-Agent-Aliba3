@@ -13,9 +13,10 @@ from typing import Any, Callable, Mapping
 from harness.runtime.memory_schema import values_match
 from harness.runtime.types import Snapshot, StepContext
 from harness.agent.step_support import (
-    MAX_ROOM_CHAT_CALLS, SENSITIVE_FIELDS, action_signature, episode, form_field, is_payment_action,
+    MAX_ROOM_CHAT_CALLS, MAX_RUN_CHAT_CALLS, MAX_STAGNANT_CHAT_CALLS,
+    SENSITIVE_FIELDS, action_signature, click, episode, form_field, is_payment_action,
     original_request, payment_field, recovery_action, route_state, state_signature,
-    verified_value_for_field, visual_result_action,
+    run_usage, verified_value_for_field, visual_result_action,
 )
 
 # (khóa trong form_values, khóa dữ kiện, vai trò, loại thao tác)
@@ -50,6 +51,25 @@ def _obvious_action(snapshot: Snapshot, ctx: StepContext) -> dict[str, Any] | No
     # Bàn giao OTP và đóng dialog vẫn cần hoạt động khi bước trước thất bại.
     if int(ctx.get("consecutive_failures") or 0):
         return None
+    # Nội dung đã được update_memory giữ nguyên trước hook này. Đóng cận cảnh chỉ đọc
+    # không cần model; giữ nguyên tấm có nút kéo thẻ, bánh số hay biểu mẫu tương tác.
+    documents = ((ctx.get("memory") or {}).get("_episode") or {}).get("documents") or {}
+    for r in refs:
+        name = str(r.get("name") or "")
+        if r.get("role") != "button" or not name.startswith("Cất lại:"):
+            continue
+        title = name.split(":", 1)[1].strip()
+        if title not in documents:
+            continue
+        # Fieldset/form con có region khác nút Cất lại. Xét mọi control đang thấy,
+        # chỉ bỏ các đồ vật gốc của phòng và nút copy, tránh đóng mất biểu mẫu con.
+        controls = [x for x in refs
+                    if (x.get("role") in ("textbox", "combobox", "checkbox")
+                        or (x.get("role") in ("button", "link") and x.get("region") != "Căn phòng"))
+                    and x is not r
+                    and not re.match(r"copy\b|sao chép\b", str(x.get("name") or ""), re.I)]
+        if not controls:
+            return click(r, "đã lưu nội dung cận cảnh; đóng tấm chỉ đọc")
     return _fill_from_memory(snapshot, ctx)
 
 
@@ -112,6 +132,7 @@ def run_agent_step(
     else:
         state["stagnant"] = 0
         state["attempts"] = {}
+        state.pop("feedback", None)
     state["last_signature"] = signature
     remaining = ctx.get("budget_remaining_usd")
     spent = 0.0
@@ -119,8 +140,17 @@ def run_agent_step(
         state.setdefault("start_budget", float(remaining))
         spent = float(state["start_budget"]) - float(remaining)
     exhausted = isinstance(remaining, (int, float)) and 0 <= remaining <= 0.005
-    if state["chat_calls"] >= MAX_ROOM_CHAT_CALLS or spent >= 0.05 or exhausted:
-        return {"type": "done", "reason": "không hoàn thành sau giới hạn gọi AI của phòng; giữ ngân sách cho phòng còn lại"}
+    spend_limit = 0.08 if state["stagnant"] == 0 else 0.05
+    usage = run_usage(ctx)
+    run_limit = False
+    if usage is not None:
+        usage["rooms"].add(state["room"])
+        reserve = max(0, 4 - len(usage["rooms"])) * 8
+        run_limit = usage["chat_calls"] >= MAX_RUN_CHAT_CALLS - reserve
+    if (state["chat_calls"] >= MAX_ROOM_CHAT_CALLS or state["stagnant"] >= MAX_STAGNANT_CHAT_CALLS
+            or spent >= spend_limit or exhausted or run_limit):
+        reason = "trạng thái không tiến triển" if state["stagnant"] >= MAX_STAGNANT_CHAT_CALLS else "giới hạn tiền/lời gọi dự phòng"
+        return {"type": "done", "reason": "không hoàn thành: " + reason}
 
     system_prompt = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
@@ -133,6 +163,8 @@ def run_agent_step(
     preserve_form = False
     for _ in range(_MAX_ATTEMPTS):
         state["chat_calls"] += 1
+        if usage is not None:
+            usage["chat_calls"] += 1
         if route.get("model") == "gemini-4-hydrogen":
             state["strong_recovery_used"] = True
         resp = llm_tools["call_chat"](
