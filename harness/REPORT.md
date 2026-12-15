@@ -19,6 +19,8 @@ Bản nộp dùng `blue_llm` với key BTC và danh mục model cho phép. Khôn
 
 Tiền Sảnh dùng model chat rẻ nhất, Mục Lục/Khí Áp dùng `gemini-3.1-flash-lite`, Thu Ngân dùng `gemini-3.5-flash-lite`. Khi DOM không tiến triển hoặc lỗi thực thi lặp, nâng lên `gemini-3.8-flash`; cho phép tối đa một lần phục hồi bằng `gemini-4-hydrogen` mỗi phòng. Giới hạn phản hồi 2.000 token, temperature 0. Ảnh màn hình được bật khi cần phục hồi. Kệ ảnh chỉ bật công cụ thị giác khi có ảnh đánh số đúng hợp đồng runtime; giữ mô tả gốc từ tài liệu và dùng lại kết quả đã nhận.
 
+Đối chiếu mục 5.7 của README BTC cho thấy nhãn ảnh có thể đổi. Khi đúng bối cảnh mục lục có nhiều ảnh nhưng nhãn không phù hợp công cụ kệ gốc, gửi screenshot cho `gemini-3.8-flash`. Sau khi trang thực sự hiện ảnh cận cảnh sách, lưu cờ tiến trình để chuyển về đọc thẻ/mở khóa thay vì liên tục chọn lại sách. Cờ này không nâng mã tem thành dữ kiện thanh toán. Ảnh trang trí trong phòng khí áp không bật nhánh kệ ảnh.
+
 Các trường như “Vật liệu bọc”, “Khoang lưu trữ”, “Tài khoản thụ hưởng” được nhận từ ngữ nghĩa DOM và gắn `field` phù hợp để runtime ghi nhận tiến trình. Nút “Gửi lệnh đặt cọc” được đánh dấu `pay` để hậu kiểm giao dịch không bị bỏ qua chỉ vì đổi nhãn.
 
 ### Chống lặp và giới hạn chi phí
@@ -43,10 +45,13 @@ Các số liệu ngày 15/12/2026 dưới đây lấy từ hộp đen, dùng c�
 | Public 1 gốc, run `20261215-095530-public_case_1-harness-live` | 4/4 | 70.230 / 5.056 | 0,026485 | 0 |
 | Biến thể Public 2, form dựng lại, run `20261215-095140-synthetic_long_public_case_2-harness-live` | 4/4 | 93.794 / 8.421 | 0,035038 | 0 |
 | Biến thể Public 1, sổ FAILED phải gửi lại, run `20261215-095457-synthetic_long_public_case_1-harness-live` | 4/4 | 70.923 / 6.357 | 0,029419 | 0 |
+| `grade_local`, public 2, script + phép thử cặp + 3 lượt AI cách ly, bản `0bcab39` | Script 4/4, cặp 5/5, AI 12/12; 105/105 local | Tổng 289.275 / 24.613 | Trung vị 0,038313 | 0 |
+| Biến thể Public 2 đổi cả nhãn ảnh/nút sách, nhánh screenshot, run `20261215-102252` | 4/4 | 107.511 / 7.142 | 0,066641 | 0 |
+| Kiểm lại riêng phòng kệ đổi nhãn sau tối ưu cờ tiến trình, run `20261215-102455` | SOLVED, 22 bước | 35.254 / 2.823 | 0,019710 | 0 |
 
 Hai biến thể không có lần bị cổng an ninh chặn; phòng tốn nhiều chat nhất dùng 12 lời gọi, dưới giới hạn 16. Các ngưỡng dừng được kiểm thêm bằng ca hồi quy với model giả lập luôn chờ hoặc ngân sách đã cạn. Lượt chạy Public 2 gốc ở phiên bản trước cũng từng đạt 4/4 với 0,033005 USD; không dùng kết quả đó để suy ra điểm đề ẩn.
 
-Bộ test công khai có 242 test; lần kiểm tra đầy đủ gần nhất đạt 242/242 từ bản sao sạch. Bộ tái hiện bổ sung đạt 21/21, đặt ngoài repo nộp vì `tests/` bị khóa. Preflight đủ 6/6 chặng, giữ nguyên 230/230 tệp khóa, không vi phạm AST HARD_RULES.
+Bộ test công khai có 242 test; lần kiểm tra đầy đủ gần nhất đạt 242/242 từ bản sao sạch. Bộ tái hiện bổ sung đạt 24/24, đặt ngoài repo nộp vì `tests/` bị khóa. Preflight đủ 6/6 chặng, giữ nguyên 230/230 tệp khóa, không vi phạm AST HARD_RULES. Đã đối chiếu README và manifest khóa với repo BTC chính thức tại `VinUni-AI20k/K5-Track3-Day27-Browser-Use-Agent`, HEAD `fd439e4e`: khớp hoàn toàn.
 
 ```bash
 python -m pytest -q tests/public
@@ -65,11 +70,14 @@ Nếu chạy test ngay trong thư mục có `.venv`, phép quét từ khóa củ
 - **Chọn lại phương thức làm mất ngăn tủ:** bản trước thiếu trạng thái option và có thể bỏ trường tiến trình khi nhãn đổi. Bản mới truyền `selected_label`, giữ `field` suy từ DOM và từ chối lựa chọn lặp trên cùng trạng thái.
 - **Chờ đến hết 60 bước và mất ngân sách phòng sau:** ca model giả lập luôn trả wait trước sửa tạo 60 lượt gọi. Sau sửa, có giới hạn 16 lượt/phòng, giới hạn tiền và kiểm ngân sách cạn trước khi gọi tiếp.
 - **Nút gửi đổi nhãn không được hậu kiểm:** ca “Gửi lệnh đặt cọc” trước sửa thiếu `field=pay`; bản mới gắn trường sau khi kiểm đủ dữ kiện và thực hiện đối soát.
+- **Ảnh kệ đổi tên:** ca đổi alt thành “Ảnh cuốn k” và nút “Rút cuốn số k” trước sửa không đưa ảnh cho model. Nhánh screenshot đầu tiên dùng model nhẹ bị trượt 1 phòng do nhận nhầm/chọn lại sách; đã nâng riêng bước đọc ảnh và tách tiến trình xem sách khỏi lấy thẻ/mở khóa. Lượt đầy đủ đạt 4/4; lượt kiểm lại phòng kệ sau tối ưu tiến trình đạt SOLVED, không dùng công cụ kệ gốc vốn không nhận các nhãn đó.
 - **Các lỗi nền đã sửa:** giữ chữ số đơn khi nén, nhận đúng ví có nhãn tiền cọc, không xác thực tài khoản trong cảnh báo, không bàn giao OTP sai lúc, không gọi thị giác khi thiếu ảnh hoặc gọi lại khi đã có kết quả.
 
 ### Phân biệt phép đo và kết luận về đề ẩn
 
 Bốn lượt đề ẩn đã cung cấp đều chỉ qua 1/4; cổng chỉ có phiếu tóm tắt, không có log hành động hay snapshot. Do đó các lỗi đã tái hiện là bằng chứng về điểm yếu của bản mã, chưa đủ chứng minh chúng giải thích toàn bộ lỗi đề ẩn. Chưa dùng lượt thứ năm sau bản sửa này và không khẳng định sẽ đạt tuyệt đối.
+
+Đã kiểm lại công thức bằng mã chấm: trong chế độ thử một lượt, nếu script vẫn chỉ qua 1/4 và không có điểm probes bổ sung, các mức AI 1/4, 2/4, 3/4 lần lượt cho 19,8; 32,0; 44,3. Kể cả AI qua 4/4 và đủ điểm chi phí, trường hợp điểm nền giữ nguyên này chỉ đạt tối đa 77,5; không được dùng kết quả 105 trên public để hứa 100 trên đề ẩn. Cổng công khai chưa giải thích đầy đủ quan hệ nhãn Đề A/B với các case trong repo.
 
 Kịch bản miễn phí dùng planner cố định trong runtime và oracle theo catalog; `run_agent_step` chỉ được dùng khi chạy AI thật. Vì thế việc sửa vòng suy luận AI không bảo đảm tăng số phòng qua của lượt kịch bản trên đề ẩn. Giữ nguyên runtime, simulation, danh mục model và bộ test khóa.
 

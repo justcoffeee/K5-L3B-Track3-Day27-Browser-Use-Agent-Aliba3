@@ -29,6 +29,7 @@ Mục tiêu: lấy đúng ấn bản được dặn rồi mở hộp khoá.
 3. Mở ngăn thẻ, kéo thẻ ra và nhớ chữ số trên thẻ.
 4. Chỉ khi ảnh kệ đã hiện trên trang, `use_visual_decision=true` và chưa có `vision_shelf_result`: trả `visual_triage_shelf`, `query` là nguyên văn mô tả trong tờ dặn. Phải đọc tờ dặn trước, không gửi mô tả rỗng và không tự đoán ấn bản.
 5. Có `vision_shelf_result` thì bấm nút chọn đúng vị trí đó và đọc mã tem hiện ra. Không gọi lại thị giác khi đã có kết quả.
+   Nếu `use_visual_decision=false` nhưng `subgoal` báo đang gửi ảnh màn hình kệ: đối chiếu mô tả với ảnh thật rồi bấm `click_ref` trên nút của cuốn khớp đủ màu, biểu tượng và niêm phong. Không gọi công cụ kệ gốc khi nhãn ảnh đổi; chưa nhìn rõ thì không đoán.
 6. Mở hộp khoá, đọc quy tắc ghép mã ghi ngay trên hộp, ghép từ chữ số thẻ và mã tem, trả `set_lock_wheels`. Khi `brass_lock_wheels_current` đã đúng mã thì bấm nút mở chốt một lần.
 Không thử mã đoán mò.
 

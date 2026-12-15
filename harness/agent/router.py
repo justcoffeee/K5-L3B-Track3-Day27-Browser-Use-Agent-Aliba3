@@ -93,11 +93,19 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     refs = snapshot.get("refs") or []
     shelf = _is_image_shelf(refs)
     context_id = _detect_context(snapshot, refs, shelf)
+    screenshot_shelf = (
+        context_id == "muc_luc" and not shelf
+        and sum(r.get("role") == "img" for r in refs) >= 3
+    )
     failures = int(ctx.get("consecutive_failures") or 0)
     state = (ctx.get("memory") or {}).get("_episode") or {}
     stalled = int(state.get("stagnant") or 0)
+    inspected_book = bool(state.get("inspected_book"))
+    screenshot_pick = screenshot_shelf and (not inspected_book or bool(snapshot.get("alerts")))
 
-    if stalled >= 4 and not state.get("strong_recovery_used"):
+    if screenshot_pick:
+        model, reason = _STRONG_MODEL, "đọc ảnh kệ qua screenshot khi nhãn không hỗ trợ công cụ gốc"
+    elif stalled >= 4 and not state.get("strong_recovery_used"):
         model, reason = "gemini-4-hydrogen", "một lượt phục hồi mạnh sau khi DOM không tiến triển"
     elif failures >= 2 or stalled >= 2 or ctx.get("weak_requested_upgrade") or context_id is None:
         model, reason = _STRONG_MODEL, "lỗi lặp hoặc được yêu cầu nâng bậc"
@@ -112,9 +120,17 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         "reasoning_effort": "low",
         "max_output_tokens": 2000,
         "temperature": 0,
-        "send_image": (failures >= 2 or stalled >= 2) and not shelf,
+        "send_image": screenshot_pick or ((failures >= 2 or stalled >= 2) and not shelf),
         "use_visual_decision": shelf,
         "context_id": context_id,
-        "subgoal": "",
+        "subgoal": (
+            "Đang gửi ảnh màn hình kệ. Nhãn ảnh không hỗ trợ công cụ kệ gốc: đọc mô tả gốc, "
+            "so khớp màu/biểu tượng/niêm phong trên ảnh rồi click_ref đúng nút của cuốn phù hợp; không gọi visual_triage_shelf."
+            if screenshot_pick else (
+                "Đã xem mã tem của cuốn vừa chọn. Lấy chữ số ngăn thẻ, đọc quy tắc hộp khóa và mở hộp; "
+                "không chọn lại sách khi chưa có bằng chứng chọn sai. Mã tem vẫn chưa được xác thực cho thanh toán."
+                if screenshot_shelf and inspected_book else ""
+            )
+        ),
         "reason": reason,
     }

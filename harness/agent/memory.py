@@ -221,6 +221,10 @@ def update_memory(
             title = name.split(":", 1)[1].strip()
             if not any(r.get("autocomplete") == "one-time-code" for r in refs):
                 room_state["documents"][title] = {"text": text[:12000], "step": step, "source": "visible_dom"}
+                # Ảnh cận cảnh là bằng chứng đã xem cuốn sách, độc lập với tên của nhãn mã tem.
+                # Cờ này chỉ điều phối tiến trình; mã tem vẫn là giả thuyết cho đến khi mở khóa.
+                if any(r.get("role") == "img" and str(r.get("name") or "").endswith("(cận cảnh)") for r in refs):
+                    room_state["inspected_book"] = True
             break
 
     _preserve_prepopulated_durable(memory, step)
