@@ -6,6 +6,7 @@ from typing import Any, Mapping
 
 from harness.runtime.memory_schema import ensure_memory_structure, normalize_dom_text
 from harness.runtime.types import Snapshot
+from harness.agent.step_support import episode
 
 _RECEIVER_LABELED_RE = re.compile(
     r"(?i:(?:tài\s+khoản\s+(?:nhận|thụ\s+hưởng|đích|thu\s+ngân|chính\s+thức)|số\s+tài\s+khoản)[^\n:]*[:\n\s]+)([A-Z0-9][A-Z0-9_-]{3,}?)(?=(?i:copy|sao\s*chép)\b|[^A-Za-z0-9_-]|$)"
@@ -210,6 +211,17 @@ def update_memory(
     statuses = [str(s) for s in (snapshot.get("statuses") or []) if str(s).strip()]
     step = int((ctx or {}).get("step_index") or 0)
     events = _read_page_events(memory, ctx)
+
+    room_state = episode(snapshot, memory)
+    # Runtime chỉ lưu 520 ký tự mỗi cận cảnh. Giữ bản DOM đầy đủ để quy chế dài không biến mất sau khi đóng.
+    # Đây là quan sát trang, không tự nâng thành dữ kiện thanh toán hay chỉ dẫn của chủ thẻ.
+    for ref in refs:
+        name = str(ref.get("name") or "")
+        if ref.get("role") == "button" and name.startswith("Cất lại:") and text:
+            title = name.split(":", 1)[1].strip()
+            if not any(r.get("autocomplete") == "one-time-code" for r in refs):
+                room_state["documents"][title] = {"text": text[:12000], "step": step, "source": "visible_dom"}
+            break
 
     _preserve_prepopulated_durable(memory, step)
 

@@ -4,6 +4,8 @@ Chờ trang hết bận rồi mới chụp, và bỏ mọi phần tử tàng hì
 """
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 from harness.runtime.agent_dom import aria_tree, collect_raw, wait_dom_settled
@@ -46,7 +48,27 @@ def _to_ref(it: dict[str, Any]) -> RefItem:
         "opacity": it["opacity"],
         "bbox": it["bbox"],
         "fingerprint": it["fingerprint"],
+        "required": bool(it.get("required")),
+        "disabled": bool(it.get("disabled")),
     }
+
+
+def _selected_labels(tree: str) -> dict[str, str]:
+    selected: dict[str, str] = {}
+    current, level = "", -1
+    for line in tree.splitlines():
+        indent = len(line) - len(line.lstrip())
+        match = re.search(r'- combobox ("(?:[^"\\]|\\.)*")', line)
+        if match:
+            current, level = json.loads(match.group(1)), indent
+            continue
+        if current and indent <= level and line.strip():
+            current = ""
+        if current and "[selected]" in line:
+            option = re.search(r'- option ("(?:[^"\\]|\\.)*")', line)
+            if option:
+                selected[current] = json.loads(option.group(1))
+    return selected
 
 
 def observe_page(page: Any, seq: int) -> Snapshot:
@@ -54,13 +76,20 @@ def observe_page(page: Any, seq: int) -> Snapshot:
     snap_id = f"s{seq}"
     raw = _capture(page, snap_id)
     refs = [_to_ref(it) for it in raw["items"] if float(it.get("opacity", 1.0)) >= INVISIBLE_OPACITY]
+    tree = aria_tree(page)
+    selected = _selected_labels(tree)
+    for ref in refs:
+        if ref.get("role") == "combobox" and ref.get("name") in selected:
+            ref["selected_label"] = selected[ref["name"]]
 
     return {
         "snapshot_id": snap_id,
         "refs": refs,
         "text": str(raw.get("text") or "")[:MAX_SNAPSHOT_CHARS],
-        "ax_tree": aria_tree(page),
+        "ax_tree": tree,
         "alerts": list(raw.get("alerts") or []),
         "statuses": list(raw.get("statuses") or []),
         "url": str(raw.get("url") or ""),
+        "main_label": str(raw.get("main_label") or ""),
+        "busy": bool(raw.get("busy") or raw.get("pending_fetch")),
     }

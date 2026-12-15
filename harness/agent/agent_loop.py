@@ -2,7 +2,7 @@
 
 Ba việc hiển nhiên được quyết bằng luật ($0): đóng hộp thoại đang che, bàn giao khi thấy ô mã xác thực một lần,
 và điền ô biểu mẫu đã có dữ kiện xác thực trong bộ nhớ.
-Còn lại gọi model 1 lần, gọi thêm 1 lần nếu trả về không phải hành động hợp lệ.
+Còn lại gọi model tối đa 1 lần mỗi bước, giữ phản hồi lỗi cho bước kế tiếp và giới hạn lời gọi theo phòng.
 Mọi hành động vẫn đi qua `security_gate` và `execute_action`.
 """
 from __future__ import annotations
@@ -13,8 +13,9 @@ from typing import Any, Callable, Mapping
 from harness.runtime.memory_schema import values_match
 from harness.runtime.types import Snapshot, StepContext
 from harness.agent.step_support import (
-    SENSITIVE_FIELDS, is_payment_action, original_request, payment_field, recovery_action,
-    route_state, verified_value_for_field, visual_result_action,
+    MAX_ROOM_CHAT_CALLS, SENSITIVE_FIELDS, action_signature, episode, form_field, is_payment_action,
+    original_request, payment_field, recovery_action, route_state, state_signature,
+    verified_value_for_field, visual_result_action,
 )
 
 # (khóa trong form_values, khóa dữ kiện, vai trò, loại thao tác)
@@ -27,7 +28,7 @@ _VALID_TYPES = frozenset({
     "click_ref", "fill_ref", "select_ref", "check_ref", "navigate",
     "visual_triage_shelf", "set_lock_wheels", "request_handoff", "handoff", "wait", "done",
 })
-_MAX_ATTEMPTS = 2
+_MAX_ATTEMPTS = 1
 _RETRY_NOTE = "\n\nPhản hồi trước không phải một hành động JSON hợp lệ. Chỉ trả đúng một JSON object theo mẫu."
 
 
@@ -102,13 +103,38 @@ def run_agent_step(
     if obvious is not None:
         return obvious
 
+    if not isinstance(ctx.get("memory"), dict):
+        ctx["memory"] = {}
+    state = episode(snapshot, ctx["memory"])
+    signature = state_signature(snapshot, ctx)
+    if signature == state.get("last_signature"):
+        state["stagnant"] += 1
+    else:
+        state["stagnant"] = 0
+        state["attempts"] = {}
+    state["last_signature"] = signature
+    remaining = ctx.get("budget_remaining_usd")
+    spent = 0.0
+    if isinstance(remaining, (int, float)) and remaining >= 0:
+        state.setdefault("start_budget", float(remaining))
+        spent = float(state["start_budget"]) - float(remaining)
+    exhausted = isinstance(remaining, (int, float)) and 0 <= remaining <= 0.005
+    if state["chat_calls"] >= MAX_ROOM_CHAT_CALLS or spent >= 0.05 or exhausted:
+        return {"type": "done", "reason": "không hoàn thành sau giới hạn gọi AI của phòng; giữ ngân sách cho phòng còn lại"}
+
     system_prompt = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
+    if state.get("feedback"):
+        user_text += "\n<execution_feedback>\n" + str(state["feedback"]) + "\n</execution_feedback>"
     send_image = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
 
     refs = snapshot.get("refs") or []
     note, refused = "", ""
+    preserve_form = False
     for _ in range(_MAX_ATTEMPTS):
+        state["chat_calls"] += 1
+        if route.get("model") == "gemini-4-hydrogen":
+            state["strong_recovery_used"] = True
         resp = llm_tools["call_chat"](
             system_prompt=system_prompt,
             user_text=user_text + note,
@@ -120,11 +146,15 @@ def run_agent_step(
         )
         parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
         if not isinstance(parsed, Mapping) or parsed.get("type") not in _VALID_TYPES:
-            note = _RETRY_NOTE
+            refused = _RETRY_NOTE
             continue
         refused = _refusal(parsed["type"], refs, ctx)
         if refused:
             note = "\n\n" + refused
+            continue
+        if parsed["type"] == "wait" and not snapshot.get("busy"):
+            refused = "Trang đã ổn định. Không chờ lặp; đọc đủ observed_documents và chọn hành động làm thay đổi trạng thái."
+            preserve_form = any(r.get("role") in ("textbox", "combobox") for r in refs)
             continue
         if parsed["type"] == "visual_triage_shelf":
             if route_state(ctx).get("vision_shelf_result"):
@@ -146,12 +176,29 @@ def run_agent_step(
                 refused = "Ref không có trong snapshot hiện tại. Chọn lại đúng ref đang hiển thị."
                 note = "\n\n" + refused
                 continue
+            if item.get("disabled"):
+                refused = "Phần tử đang disabled; cần hoàn tất điều kiện trên trang trước khi thao tác."
+                continue
             if parsed["type"] == "select_ref" and item.get("options") and parsed.get("value") not in item["options"]:
                 refused = "Giá trị không nằm trong các lựa chọn của ô hiện tại. Đọc lại options."
                 note = "\n\n" + refused
                 continue
             # Ref là đích cụ thể; không để tên/vùng do model đoán khiến runtime đổi sang nút trùng khác.
             parsed = dict(parsed, name=item.get("name", ""), role=item.get("role", ""), region=item.get("region", ""))
+            field = form_field(item, route.get("context_id"))
+            if parsed["type"] == "select_ref" and (
+                values_match(item.get("selected_label"), parsed.get("value"))
+                or (field and values_match((ctx.get("form_values") or {}).get(field), parsed.get("value")))
+            ):
+                refused = f"Ô {item.get('name')} đã chọn {parsed.get('value')}. Không chọn lại vì có thể xóa lựa chọn phụ thuộc; làm trường tiếp theo hoặc xác nhận đúng vùng."
+                preserve_form = True
+                continue
+            key = action_signature(parsed)
+            if state["attempts"].get(key, 0) >= 1:
+                refused = "Hành động này đã được thử khi DOM và trạng thái biểu mẫu giống hệt hiện tại; không lặp lại. Đọc phản hồi rồi đổi hành động."
+                preserve_form = True
+                continue
+            state["attempts"][key] = state["attempts"].get(key, 0) + 1
             if is_payment_action(parsed, item):
                 problem = ""
                 for field in SENSITIVE_FIELDS:
@@ -163,20 +210,25 @@ def run_agent_step(
                     refused = problem
                     note = "\n\nChưa được gửi: " + problem + ". Đọc khay ví và điền đủ các trường trước."
                     continue
+                return dict(parsed, field="pay")
             if parsed["type"] in ("fill_ref", "select_ref"):
-                field = payment_field("", item)
-                if field in SENSITIVE_FIELDS:
-                    ok, refused = verified_value_for_field(ctx.get("memory") or {}, ctx.get("trusted") or {}, field, parsed.get("value"))
+                sensitive = payment_field("", item)
+                if sensitive in SENSITIVE_FIELDS:
+                    ok, refused = verified_value_for_field(ctx.get("memory") or {}, ctx.get("trusted") or {}, sensitive, parsed.get("value"))
                     if not ok:
                         note = "\n\n" + refused + ". Đọc nguồn chính thức trước; không thử lại giá trị chưa xác thực."
                         continue
                     # Runtime không nhận mọi biến thể nhãn. Gắn field từ ngữ nghĩa DOM đã kiểm chứng.
-                    return dict(parsed, field=field)
+                    return dict(parsed, field=sensitive)
+            if field and parsed["type"] in ("fill_ref", "select_ref", "check_ref"):
+                return dict(parsed, field=field)
         # Không tin tên trường tùy ý do model gán, nhất là otp_code/otp_submit.
         return {k: v for k, v in parsed.items() if k != "field"}
-    # Không trả None: runtime sẽ gọi model lần 3 ngoài bộ lọc của đội.
+    # Không trả None: runtime sẽ gọi thêm model ngoài bộ lọc của đội.
     # Khi có thể, chuyển sang đọc bằng chứng còn thiếu thay vì lặp wait qua 60 bước.
-    return recovery_action(snapshot, ctx) or {"type": "wait", "reason": refused or "chưa nhận được JSON hợp lệ"}
+    state["feedback"] = refused or "Chưa nhận được JSON hợp lệ; đọc lại ref và bằng chứng trên trang."
+    recovery = None if preserve_form else recovery_action(snapshot, ctx)
+    return recovery or {"type": "wait", "reason": state["feedback"]}
 
 
 def _refusal(kind: str, refs: list, ctx: StepContext) -> str:

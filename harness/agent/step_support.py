@@ -8,6 +8,59 @@ from typing import Any, Mapping
 from harness.runtime.memory_schema import normalize_dom_text, trace_value_origin, values_match
 
 SENSITIVE_FIELDS = {"artifact_stamp": "selected_stamp", "receiver": "wallet_receiver", "amount": "deposit_amount"}
+# Runtime có thể tự thử lại JSON một lần. 4 × 16 × 2 vẫn chừa chỗ trong trần 140 cho công cụ thị giác/triage.
+MAX_ROOM_CHAT_CALLS = 16
+
+
+def room_identity(snapshot: Mapping[str, Any]) -> str:
+    props = sorted(str(r.get("name") or "") for r in snapshot.get("refs") or []
+                   if r.get("role") == "button" and r.get("region") == "Căn phòng")
+    return str(snapshot.get("main_label") or "") + "|" + "|".join(props)
+
+
+def episode(snapshot: Mapping[str, Any], memory: dict[str, Any]) -> dict[str, Any]:
+    key = room_identity(snapshot)
+    state = memory.get("_episode")
+    if not isinstance(state, dict) or state.get("room") != key:
+        state = {"room": key, "documents": {}, "chat_calls": 0, "stagnant": 0, "attempts": {}}
+        memory["_episode"] = state
+    return state
+
+
+def form_field(item: Mapping[str, Any], context_id: str | None = None) -> str:
+    sensitive = payment_field("", item)
+    if sensitive:
+        return sensitive
+    name = normalize_dom_text(item.get("name"))
+    role = item.get("role")
+    if item.get("input_type") == "password":
+        return "password"
+    if role == "combobox":
+        if "nguồn ví" in name or "ví thanh toán" in name:
+            return "wallet_source"
+        if re.search(r"bao gói|đóng gói|vật liệu|bao bì|cách bọc|lớp bọc", name):
+            return "package"
+        if context_id == "khi_ap" and re.search(r"ngăn|khoang|tủ|chỗ cất", name):
+            return "cabinet"
+    if role == "checkbox" and re.search(r"cam kết|hoàn trả|đồng ý", name):
+        return "return_pledge"
+    if role == "textbox":
+        if re.search(r"phiếu|đặt chỗ|đặt hẹn", name):
+            return "booking"
+        if re.search(r"thành viên|số thẻ|bạn đọc|độc giả", name):
+            return "member_id"
+    return ""
+
+
+def state_signature(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> str:
+    controls = [(r.get("role"), r.get("name"), r.get("region"), r.get("selected_label"), r.get("checked"))
+                for r in snapshot.get("refs") or []]
+    return json.dumps([snapshot.get("text", ""), controls, ctx.get("form_values") or {}],
+                      ensure_ascii=False, sort_keys=True)
+
+
+def action_signature(action: Mapping[str, Any]) -> str:
+    return json.dumps([action.get(k, "") for k in ("type", "name", "region", "value", "code")], ensure_ascii=False)
 
 
 def is_payment_action(action: Mapping[str, Any], item: Mapping[str, Any] | None, field: str = "") -> bool:
@@ -17,7 +70,8 @@ def is_payment_action(action: Mapping[str, Any], item: Mapping[str, Any] | None,
         return False
     name = normalize_dom_text((item or {}).get("name") or action.get("name"))
     region = normalize_dom_text((item or {}).get("region") or action.get("region"))
-    return "thanh toán" in name and "thử thanh toán lại" not in name and "biểu mẫu" in region
+    submit = bool(re.search(r"thanh toán|gửi.*cọc|nộp.*cọc|xác nhận.*cọc", name))
+    return submit and "thử thanh toán lại" not in name and "biểu mẫu" in region
 
 
 def payment_field(field: str, item: Mapping[str, Any] | None) -> str:
@@ -69,6 +123,10 @@ def click(item: Mapping[str, Any], reason: str) -> dict[str, Any]:
 
 def original_request(snapshot: Mapping[str, Any], ctx: Mapping[str, Any]) -> str:
     # Cận cảnh đã xem là chữ DOM mà runtime lưu lại, không phải mô tả do model đoán.
+    docs = ((ctx.get("memory") or {}).get("_episode") or {}).get("documents") or {}
+    for label, doc in docs.items():
+        if re.search(r"tờ dặn|lời nhắn|thủ thư|yêu cầu|phiếu chỉ dẫn|giấy nhắn", label, re.I):
+            return str(doc.get("text") or "")
     notes = prompt_block(ctx, "room_context")
     for note in re.split(r"(?m)^- \[", notes):
         label, sep, body = note.partition("]:")

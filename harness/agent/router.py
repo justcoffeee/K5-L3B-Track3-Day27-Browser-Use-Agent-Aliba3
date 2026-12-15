@@ -10,6 +10,7 @@ import unicodedata
 
 from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
+from harness.agent.step_support import form_field
 
 _STRONG_MODEL = "gemini-3.8-flash"
 _CAREFUL_MODEL = "gemini-3.5-flash-lite"
@@ -51,6 +52,8 @@ def _detect_context(snapshot: Snapshot, refs: list, shelf: bool) -> str | None:
         return "tien_sanh"
     if shelf:
         return "muc_luc"
+    if any(form_field(r, "khi_ap") in ("package", "cabinet") for r in refs if r.get("role") == "combobox"):
+        return "khi_ap"
 
     # Ô điều khiển và đồ vật hiện tại đáng tin hơn văn xuôi nhắc đến phòng kế tiếp.
     controls = _norm(" ".join(
@@ -91,8 +94,12 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     shelf = _is_image_shelf(refs)
     context_id = _detect_context(snapshot, refs, shelf)
     failures = int(ctx.get("consecutive_failures") or 0)
+    state = (ctx.get("memory") or {}).get("_episode") or {}
+    stalled = int(state.get("stagnant") or 0)
 
-    if failures >= 2 or ctx.get("weak_requested_upgrade"):
+    if stalled >= 4 and not state.get("strong_recovery_used"):
+        model, reason = "gemini-4-hydrogen", "một lượt phục hồi mạnh sau khi DOM không tiến triển"
+    elif failures >= 2 or stalled >= 2 or ctx.get("weak_requested_upgrade") or context_id is None:
         model, reason = _STRONG_MODEL, "lỗi lặp hoặc được yêu cầu nâng bậc"
     elif snapshot.get("alerts"):
         model, reason = _CAREFUL_MODEL, "trang đang báo lỗi"
@@ -103,9 +110,9 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     return {
         "model": model,
         "reasoning_effort": "low",
-        "max_output_tokens": 1000,
+        "max_output_tokens": 2000,
         "temperature": 0,
-        "send_image": failures >= 2 and not shelf,
+        "send_image": (failures >= 2 or stalled >= 2) and not shelf,
         "use_visual_decision": shelf,
         "context_id": context_id,
         "subgoal": "",
